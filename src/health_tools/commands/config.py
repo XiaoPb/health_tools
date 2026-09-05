@@ -183,6 +183,8 @@ def _print_versions_summary(versions: object) -> None:
             default_ver = info.get("default", "")
         else:
             continue
+        if isinstance(categories, (list, tuple)):
+            categories = {"exclusive": categories}
 
         valid_categories = []
         if isinstance(categories, Mapping):

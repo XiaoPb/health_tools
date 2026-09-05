@@ -129,7 +129,12 @@ def test_cfg_show_prints_legacy_offline_versions(monkeypatch, tmp_path):
     config_module.save_config(
         {
             "rules_dir": str(rules_dir),
-            "offline_versions": {"legacy-chip": ["legacy-v1", "legacy-v2"]},
+            "offline_versions": {
+                "legacy-chip": {
+                    "versions": ["legacy-v1", "legacy-v2"],
+                    "default": "legacy-v1",
+                }
+            },
         }
     )
 
@@ -137,8 +142,10 @@ def test_cfg_show_prints_legacy_offline_versions(monkeypatch, tmp_path):
 
     assert result.exit_code == 0, result.output
     assert "legacy-chip: 2 个版本" in result.output
+    assert "exclusive/ (2 个)" in result.output
     assert "legacy-v1" in result.output
     assert "legacy-v2" in result.output
+    assert "*默认" in result.output
 
 
 def test_cfg_show_prints_top_level_legacy_offline_versions(monkeypatch, tmp_path):
