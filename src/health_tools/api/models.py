@@ -137,11 +137,13 @@ class ConfigResult:
     versions: Mapping[str, Any] = field(default_factory=dict)
     source: str = ""
     revision: Optional[str] = None
+    rule_catalog: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "config", _freeze(self.config))
         object.__setattr__(self, "changed_paths", tuple(Path(path) for path in self.changed_paths))
         object.__setattr__(self, "versions", _freeze(self.versions))
+        object.__setattr__(self, "rule_catalog", _freeze(self.rule_catalog))
 
 
 @dataclass(frozen=True)

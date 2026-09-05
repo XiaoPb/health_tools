@@ -168,9 +168,11 @@ def run_config(
     from health_tools.config import (
         CONFIG_DIR,
         CONFIG_FILE,
+        DEFAULT_RULES_DIR,
         load_config,
         read_config_document,
         save_config,
+        scan_rule_catalog,
     )
 
     ctx = _context(context)
@@ -331,6 +333,8 @@ def run_config(
     config_snapshot = dict(load_config())
     if not versions:
         versions = config_snapshot.get("offline_versions", {})
+    rules_dir = Path(config_snapshot.get("rules_dir", DEFAULT_RULES_DIR))
+    rule_catalog = scan_rule_catalog(rules_dir)
     try:
         source, revision = read_config_document()
     except (OSError, UnicodeError) as exc:
@@ -343,6 +347,7 @@ def run_config(
         versions,
         source=source,
         revision=revision,
+        rule_catalog=rule_catalog,
     )
 
 

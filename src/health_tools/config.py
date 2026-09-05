@@ -18,6 +18,7 @@ CONFIG_DIR = Path.home() / ".ghealth_tools"
 CONFIG_FILE = CONFIG_DIR / "config.yaml"
 DEFAULT_RULES_DIR = CONFIG_DIR / "rules"
 RULE_SUBDIRS = ["chip", "parse", "classify", "convert", "evaluate", "analysis"]
+RULE_CATALOG_TYPES = ("chip", "parse", "classify", "convert", "evaluate", "analysis", "check")
 
 _config_cache: Optional[dict] = None
 _config_lock = threading.RLock()
@@ -55,6 +56,45 @@ def load_config() -> dict:
         else:
             _config_cache = {}
         return _config_cache
+
+
+def scan_rule_catalog(rules_dir: Path) -> dict:
+    """扫描规则目录并返回各类规则文件及芯片映射。"""
+    resolved_dir = rules_dir.expanduser().resolve()
+    files = {}
+    for rule_type in RULE_CATALOG_TYPES:
+        try:
+            names = sorted(
+                entry.name
+                for entry in (resolved_dir / rule_type).iterdir()
+                if entry.is_file() and entry.suffix.lower() in {".yaml", ".yml"}
+            )
+        except OSError:
+            names = []
+        files[rule_type] = tuple(names)
+
+    chips = {}
+    for filename in files["chip"]:
+        try:
+            with (resolved_dir / "chip" / filename).open("r", encoding="utf-8") as handle:
+                document = yaml.safe_load(handle)
+        except (OSError, UnicodeError, yaml.YAMLError):
+            continue
+        if not isinstance(document, dict):
+            continue
+        chip_name = document.get("chip")
+        if not isinstance(chip_name, str):
+            continue
+        chip_name = chip_name.strip()
+        if not chip_name:
+            continue
+        chips.setdefault(chip_name, []).append(filename)
+
+    return {
+        "directory": str(resolved_dir),
+        "chips": {name: tuple(sorted(names)) for name, names in sorted(chips.items())},
+        "files": files,
+    }
 
 
 def save_config(config: dict) -> None:
