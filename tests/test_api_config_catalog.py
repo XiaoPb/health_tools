@@ -45,6 +45,49 @@ def test_config_show_without_file_returns_empty_document(isolated_config: Path):
     assert result.revision is None
 
 
+def test_config_show_returns_sorted_rule_catalog(isolated_config: Path, tmp_path: Path):
+    rules_dir = tmp_path / "rules"
+    chip_dir = rules_dir / "chip"
+    parse_dir = rules_dir / "parse"
+    check_dir = rules_dir / "check"
+    chip_dir.mkdir(parents=True)
+    parse_dir.mkdir()
+    check_dir.mkdir()
+    (chip_dir / "z.yaml").write_text("chip: gh3220\n", encoding="utf-8")
+    (chip_dir / "a.yml").write_text("chip: gh3036\n", encoding="utf-8")
+    (chip_dir / "broken.yaml").write_text("chip: [", encoding="utf-8")
+    (parse_dir / "z.yaml").write_text("{}\n", encoding="utf-8")
+    (parse_dir / "a.yml").write_text("{}\n", encoding="utf-8")
+    (check_dir / "check.yaml").write_text("{}\n", encoding="utf-8")
+    config_module.save_config({"rules_dir": str(rules_dir)})
+
+    result = run_config(ConfigRequest(ConfigAction.SHOW))
+
+    assert result.rule_catalog["directory"] == str(rules_dir.resolve())
+    assert result.rule_catalog["chips"] == {
+        "gh3036": ("a.yml",),
+        "gh3220": ("z.yaml",),
+    }
+    assert result.rule_catalog["files"]["chip"] == (
+        "a.yml",
+        "broken.yaml",
+        "z.yaml",
+    )
+    assert result.rule_catalog["files"]["parse"] == ("a.yml", "z.yaml")
+    assert result.rule_catalog["files"]["check"] == ("check.yaml",)
+    assert result.rule_catalog["files"]["convert"] == ()
+
+
+def test_config_show_missing_rule_catalog_directory_is_empty(isolated_config: Path, tmp_path: Path):
+    rules_dir = tmp_path / "missing-rules"
+    config_module.save_config({"rules_dir": str(rules_dir)})
+
+    result = run_config(ConfigRequest(ConfigAction.SHOW))
+
+    assert result.rule_catalog["files"]["chip"] == ()
+    assert result.rule_catalog["chips"] == {}
+
+
 def test_config_replace_creates_then_requires_matching_revision(isolated_config: Path):
     created = run_config(ConfigRequest(ConfigAction.REPLACE, source="rules_dir: first\n"))
 

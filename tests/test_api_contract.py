@@ -143,6 +143,9 @@ def test_new_request_defaults_and_config_compatibility():
     assert request.expected_revision is None
     assert result.source == ""
     assert result.revision is None
+    assert result.rule_catalog == {}
+    with pytest.raises(TypeError):
+        result.rule_catalog["chip"] = ("gh3036.yaml",)
     assert all(
         callable(function)
         for function in (run_list_rules, run_read_rule, run_save_rule, run_offline_catalog)
