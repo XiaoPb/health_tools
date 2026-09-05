@@ -8,6 +8,16 @@ from rich.console import Console
 
 console = Console()
 
+_RULE_CATALOG_TYPES = (
+    ("chip", "芯片"),
+    ("parse", "解析"),
+    ("classify", "分类"),
+    ("convert", "转换"),
+    ("evaluate", "评估"),
+    ("analysis", "分析"),
+    ("check", "检查"),
+)
+
 
 @click.command()
 @click.option("--init", "do_init", is_flag=True, help="初始化用户配置目录")
@@ -134,6 +144,8 @@ def config_cmd(
         console.print(f"已添加规则文件: {result.changed_paths[0]}")
     if action == ConfigAction.SHOW:
         console.print(dict(result.config))
+        _print_versions_summary(result.versions)
+        _print_rule_catalog(result.rule_catalog)
     elif action in (ConfigAction.SCAN_OFFLINE, ConfigAction.SET_OFFLINE_PATH):
         _print_versions_summary(result.versions)
     elif action == ConfigAction.SET_OFFLINE_DEFAULT:
@@ -167,3 +179,51 @@ def _print_versions_summary(versions: Mapping) -> None:
                 for v in ver_list:
                     marker = " [green]*默认[/green]" if v == default_ver else ""
                     console.print(f"      - {v}{marker}")
+
+
+def _print_rule_catalog(rule_catalog: Mapping) -> None:
+    """打印 API 返回的规则目录汇总信息。"""
+    console.print("规则目录:")
+    if not isinstance(rule_catalog, Mapping) or not rule_catalog:
+        console.print("  未找到规则目录信息")
+        return
+
+    directory = rule_catalog.get("directory")
+    if directory:
+        console.print(f"  路径: {directory}")
+    else:
+        console.print("  路径: 未提供")
+
+    chips = rule_catalog.get("chips", {})
+    if isinstance(chips, Mapping) and chips:
+        console.print("  支持芯片:")
+        for chip in sorted(chips, key=lambda value: (str(value).casefold(), str(value))):
+            filenames = _sorted_catalog_names(chips[chip])
+            if filenames:
+                console.print(f"    {chip}: {', '.join(filenames)}")
+            else:
+                console.print(f"    {chip}: 未关联规则文件")
+    else:
+        console.print("  支持芯片: 未发现芯片")
+
+    files = rule_catalog.get("files", {})
+    console.print("  规则文件:")
+    for rule_type, label in _RULE_CATALOG_TYPES:
+        filenames = (
+            _sorted_catalog_names(files.get(rule_type, ())) if isinstance(files, Mapping) else []
+        )
+        if filenames:
+            console.print(f"    {rule_type}（{label}）: {', '.join(filenames)}")
+        else:
+            console.print(f"    {rule_type}（{label}）: 未发现规则文件")
+
+
+def _sorted_catalog_names(values: object) -> list[str]:
+    """规范化并排序 API 返回的规则文件名集合。"""
+    if isinstance(values, (str, bytes)):
+        return [str(values)] if values else []
+    try:
+        names = [str(value) for value in values]  # type: ignore[union-attr]
+    except TypeError:
+        return []
+    return sorted(names, key=lambda value: (value.casefold(), value))

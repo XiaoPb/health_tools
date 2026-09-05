@@ -66,6 +66,34 @@ def test_cfg_add_chip_rule_subcommand(monkeypatch, tmp_path):
     assert (config_dir / "rules" / "chip" / "custom.yaml").exists()
 
 
+def test_cfg_show_prints_offline_versions_and_rule_catalog(monkeypatch, tmp_path):
+    config_dir = tmp_path / ".ghealth_tools"
+    rules_dir = config_dir / "rules"
+    for rule_type in ("chip", "parse", "check"):
+        (rules_dir / rule_type).mkdir(parents=True)
+    (rules_dir / "chip" / "gh3036.yaml").write_text("chip: gh3036\n", encoding="utf-8")
+    (rules_dir / "parse" / "parse.yaml").write_text("{}\n", encoding="utf-8")
+    (rules_dir / "check" / "check.yaml").write_text("{}\n", encoding="utf-8")
+    monkeypatch.setattr(config_module, "CONFIG_DIR", config_dir)
+    monkeypatch.setattr(config_module, "CONFIG_FILE", config_dir / "config.yaml")
+    monkeypatch.setattr(config_module, "DEFAULT_RULES_DIR", rules_dir)
+    monkeypatch.setattr(config_module, "_config_cache", None)
+    config_module.save_config(
+        {
+            "rules_dir": str(rules_dir),
+            "offline_versions": {"gh3036": {"versions": {"exclusive": ["v1"]}, "default": "v1"}},
+        }
+    )
+
+    result = CliRunner().invoke(config_cmd, ["--show"])
+
+    assert result.exit_code == 0, result.output
+    assert "gh3036" in result.output
+    assert "v1" in result.output
+    assert "parse.yaml" in result.output
+    assert "check.yaml" in result.output
+
+
 def test_cli_parse_help():
     runner = CliRunner()
     result = runner.invoke(main, ["parse", "--help"])
