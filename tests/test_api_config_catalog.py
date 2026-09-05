@@ -53,15 +53,24 @@ def test_config_show_sorts_rules_and_keeps_broken_yaml_out_of_chips(
     rules_dir = tmp_path / "rules"
     chip_dir = rules_dir / "chip"
     parse_dir = rules_dir / "parse"
+    classify_dir = rules_dir / "classify"
+    evaluate_dir = rules_dir / "evaluate"
+    analysis_dir = rules_dir / "analysis"
     check_dir = rules_dir / "check"
     chip_dir.mkdir(parents=True)
     parse_dir.mkdir()
+    classify_dir.mkdir()
+    evaluate_dir.mkdir()
+    analysis_dir.mkdir()
     check_dir.mkdir()
     (chip_dir / "z.yaml").write_text("chip: gh3220\n", encoding="utf-8")
     (chip_dir / "a.yml").write_text("chip: gh3036\n", encoding="utf-8")
     (chip_dir / "broken.yaml").write_text("chip: [", encoding="utf-8")
     (parse_dir / "z.yaml").write_text("{}\n", encoding="utf-8")
     (parse_dir / "a.yml").write_text("{}\n", encoding="utf-8")
+    (classify_dir / "classify.yaml").write_text("{}\n", encoding="utf-8")
+    (evaluate_dir / "evaluate.yml").write_text("{}\n", encoding="utf-8")
+    (analysis_dir / "analysis.yaml").write_text("{}\n", encoding="utf-8")
     (check_dir / "check.yaml").write_text("{}\n", encoding="utf-8")
     config_module.save_config({"rules_dir": str(rules_dir)})
 
@@ -79,6 +88,9 @@ def test_config_show_sorts_rules_and_keeps_broken_yaml_out_of_chips(
         "z.yaml",
     )
     assert result.rule_catalog["files"]["parse"] == ("a.yml", "z.yaml")
+    assert result.rule_catalog["files"]["classify"] == ("classify.yaml",)
+    assert result.rule_catalog["files"]["evaluate"] == ("evaluate.yml",)
+    assert result.rule_catalog["files"]["analysis"] == ("analysis.yaml",)
     assert result.rule_catalog["files"]["check"] == ("check.yaml",)
     assert result.rule_catalog["files"]["convert"] == ()
 
