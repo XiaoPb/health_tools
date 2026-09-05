@@ -69,14 +69,25 @@ def test_cfg_add_chip_rule_subcommand(monkeypatch, tmp_path):
 def test_cfg_show_prints_offline_versions_and_rule_catalog(monkeypatch, tmp_path):
     config_dir = tmp_path / ".ghealth_tools"
     rules_dir = config_dir / "rules"
-    for rule_type in ("chip", "parse", "check"):
+    default_rules_dir = config_dir / "default-rules"
+    default_rules_dir.mkdir(parents=True)
+    rule_files = {
+        "chip": "catalog_chip.yaml",
+        "parse": "parse.yaml",
+        "classify": "classify.yaml",
+        "convert": "convert.yaml",
+        "evaluate": "evaluate.yaml",
+        "analysis": "analysis.yaml",
+        "check": "check.yaml",
+    }
+    for rule_type in rule_files:
         (rules_dir / rule_type).mkdir(parents=True)
-    (rules_dir / "chip" / "catalog_chip.yaml").write_text("chip: catalog-chip\n", encoding="utf-8")
-    (rules_dir / "parse" / "parse.yaml").write_text("{}\n", encoding="utf-8")
-    (rules_dir / "check" / "check.yaml").write_text("{}\n", encoding="utf-8")
+    for rule_type, filename in rule_files.items():
+        content = "chip: catalog-chip\n" if rule_type == "chip" else "{}\n"
+        (rules_dir / rule_type / filename).write_text(content, encoding="utf-8")
     monkeypatch.setattr(config_module, "CONFIG_DIR", config_dir)
     monkeypatch.setattr(config_module, "CONFIG_FILE", config_dir / "config.yaml")
-    monkeypatch.setattr(config_module, "DEFAULT_RULES_DIR", rules_dir)
+    monkeypatch.setattr(config_module, "DEFAULT_RULES_DIR", default_rules_dir)
     monkeypatch.setattr(config_module, "_config_cache", None)
     config_module.save_config(
         {
@@ -93,8 +104,19 @@ def test_cfg_show_prints_offline_versions_and_rule_catalog(monkeypatch, tmp_path
     assert "规则目录:" in result.output
     assert "支持芯片:" in result.output
     assert "    catalog-chip: catalog_chip.yaml" in result.output
-    assert "    parse（解析）: parse.yaml" in result.output
-    assert "    check（检查）: check.yaml" in result.output
+    expected_groups = [
+        "    chip（芯片）: catalog_chip.yaml",
+        "    parse（解析）: parse.yaml",
+        "    classify（分类）: classify.yaml",
+        "    convert（转换）: convert.yaml",
+        "    evaluate（评估）: evaluate.yaml",
+        "    analysis（分析）: analysis.yaml",
+        "    check（检查）: check.yaml",
+    ]
+    for group in expected_groups:
+        assert group in result.output
+    positions = [result.output.index(group) for group in expected_groups]
+    assert positions == sorted(positions)
 
 
 def test_cli_parse_help():
