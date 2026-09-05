@@ -1,3 +1,4 @@
+from dataclasses import FrozenInstanceError
 from pathlib import Path
 
 import pytest
@@ -143,6 +144,8 @@ def test_new_request_defaults_and_config_compatibility():
     assert request.expected_revision is None
     assert result.source == ""
     assert result.revision is None
+    with pytest.raises(FrozenInstanceError):
+        result.source = "changed"
     assert result.rule_catalog == {}
     with pytest.raises(TypeError):
         result.rule_catalog["chip"] = ("gh3036.yaml",)

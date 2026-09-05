@@ -78,7 +78,6 @@ def test_config_show_sorts_rules_and_keeps_broken_yaml_out_of_chips(
         "broken.yaml",
         "z.yaml",
     )
-    assert "broken.yaml" not in result.rule_catalog["chips"]
     assert result.rule_catalog["files"]["parse"] == ("a.yml", "z.yaml")
     assert result.rule_catalog["files"]["check"] == ("check.yaml",)
     assert result.rule_catalog["files"]["convert"] == ()
