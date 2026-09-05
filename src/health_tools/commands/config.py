@@ -154,7 +154,7 @@ def config_cmd(
     return
 
 
-def _print_versions_summary(versions: Mapping) -> None:
+def _print_versions_summary(versions: object) -> None:
     """打印离线版本汇总信息。"""
     from health_tools.core.offline import get_category_label
 
@@ -162,23 +162,45 @@ def _print_versions_summary(versions: Mapping) -> None:
         console.print("  [yellow]未发现任何版本[/yellow]")
         return
 
-    for chip, info in sorted(versions.items()):
-        if not isinstance(info, Mapping):
+    if isinstance(versions, (list, tuple)):
+        console.print(f"  离线版本: {len(versions)} 个版本")
+        for version in versions:
+            console.print(f"    - {version}")
+        return
+
+    if not isinstance(versions, Mapping):
+        console.print("  [yellow]未发现任何版本[/yellow]")
+        return
+
+    for chip, info in sorted(
+        versions.items(), key=lambda item: (str(item[0]).casefold(), str(item[0]))
+    ):
+        if isinstance(info, (list, tuple)):
+            categories = {"exclusive": info}
+            default_ver = ""
+        elif isinstance(info, Mapping):
+            categories = info.get("versions", {})
+            default_ver = info.get("default", "")
+        else:
             continue
-        categories = info.get("versions", {})
-        default_ver = info.get("default", "")
+
+        valid_categories = []
         if isinstance(categories, Mapping):
-            total = sum(len(v) for v in categories.values())
+            for cat, ver_list in categories.items():
+                if isinstance(ver_list, (list, tuple)):
+                    valid_categories.append((cat, ver_list))
+            total = sum(len(ver_list) for _, ver_list in valid_categories)
         else:
             total = 0
         console.print(f"  {chip}: {total} 个版本, 默认={default_ver}")
-        if isinstance(categories, Mapping):
-            for cat, ver_list in sorted(categories.items()):
-                cat_label = get_category_label(cat)
-                console.print(f"    {cat_label}/ ({len(ver_list)} 个)")
-                for v in ver_list:
-                    marker = " [green]*默认[/green]" if v == default_ver else ""
-                    console.print(f"      - {v}{marker}")
+        for cat, ver_list in sorted(
+            valid_categories, key=lambda item: (str(item[0]).casefold(), str(item[0]))
+        ):
+            cat_label = get_category_label(str(cat))
+            console.print(f"    {cat_label}/ ({len(ver_list)} 个)")
+            for v in ver_list:
+                marker = " [green]*默认[/green]" if v == default_ver else ""
+                console.print(f"      - {v}{marker}")
 
 
 def _print_rule_catalog(rule_catalog: Mapping) -> None:

@@ -119,6 +119,67 @@ def test_cfg_show_prints_offline_versions_and_rule_catalog(monkeypatch, tmp_path
     assert positions == sorted(positions)
 
 
+def test_cfg_show_prints_legacy_offline_versions(monkeypatch, tmp_path):
+    config_dir = tmp_path / ".ghealth_tools"
+    rules_dir = config_dir / "rules"
+    monkeypatch.setattr(config_module, "CONFIG_DIR", config_dir)
+    monkeypatch.setattr(config_module, "CONFIG_FILE", config_dir / "config.yaml")
+    monkeypatch.setattr(config_module, "DEFAULT_RULES_DIR", config_dir / "default-rules")
+    monkeypatch.setattr(config_module, "_config_cache", None)
+    config_module.save_config(
+        {
+            "rules_dir": str(rules_dir),
+            "offline_versions": {"legacy-chip": ["legacy-v1", "legacy-v2"]},
+        }
+    )
+
+    result = CliRunner().invoke(config_cmd, ["--show"])
+
+    assert result.exit_code == 0, result.output
+    assert "legacy-chip: 2 个版本" in result.output
+    assert "legacy-v1" in result.output
+    assert "legacy-v2" in result.output
+
+
+def test_cfg_show_prints_top_level_legacy_offline_versions(monkeypatch, tmp_path):
+    config_dir = tmp_path / ".ghealth_tools"
+    rules_dir = config_dir / "rules"
+    monkeypatch.setattr(config_module, "CONFIG_DIR", config_dir)
+    monkeypatch.setattr(config_module, "CONFIG_FILE", config_dir / "config.yaml")
+    monkeypatch.setattr(config_module, "DEFAULT_RULES_DIR", config_dir / "default-rules")
+    monkeypatch.setattr(config_module, "_config_cache", None)
+    config_module.save_config(
+        {"rules_dir": str(rules_dir), "offline_versions": ["top-v1", "top-v2"]}
+    )
+
+    result = CliRunner().invoke(config_cmd, ["--show"])
+
+    assert result.exit_code == 0, result.output
+    assert "2 个版本" in result.output
+    assert "top-v1" in result.output
+    assert "top-v2" in result.output
+
+
+def test_cfg_show_skips_invalid_offline_version_category(monkeypatch, tmp_path):
+    config_dir = tmp_path / ".ghealth_tools"
+    rules_dir = config_dir / "rules"
+    monkeypatch.setattr(config_module, "CONFIG_DIR", config_dir)
+    monkeypatch.setattr(config_module, "CONFIG_FILE", config_dir / "config.yaml")
+    monkeypatch.setattr(config_module, "DEFAULT_RULES_DIR", config_dir / "default-rules")
+    monkeypatch.setattr(config_module, "_config_cache", None)
+    config_module.save_config(
+        {
+            "rules_dir": str(rules_dir),
+            "offline_versions": {"broken-chip": {"versions": {"exclusive": 123}}},
+        }
+    )
+
+    result = CliRunner().invoke(config_cmd, ["--show"])
+
+    assert result.exit_code == 0, result.output
+    assert "broken-chip: 0 个版本" in result.output
+
+
 def test_cli_parse_help():
     runner = CliRunner()
     result = runner.invoke(main, ["parse", "--help"])
