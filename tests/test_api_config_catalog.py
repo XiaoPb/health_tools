@@ -16,6 +16,8 @@ from health_tools.api import (
 from health_tools.api.models import RuleType
 from health_tools.core.offline import EXE_NAME, OfflineConfig
 
+RULE_CATALOG_TYPES = ("chip", "parse", "classify", "convert", "evaluate", "analysis", "check")
+
 
 @pytest.fixture
 def isolated_config(monkeypatch, tmp_path: Path):
@@ -45,7 +47,9 @@ def test_config_show_without_file_returns_empty_document(isolated_config: Path):
     assert result.revision is None
 
 
-def test_config_show_returns_sorted_rule_catalog(isolated_config: Path, tmp_path: Path):
+def test_config_show_sorts_rules_and_keeps_broken_yaml_out_of_chips(
+    isolated_config: Path, tmp_path: Path
+):
     rules_dir = tmp_path / "rules"
     chip_dir = rules_dir / "chip"
     parse_dir = rules_dir / "parse"
@@ -64,6 +68,7 @@ def test_config_show_returns_sorted_rule_catalog(isolated_config: Path, tmp_path
     result = run_config(ConfigRequest(ConfigAction.SHOW))
 
     assert result.rule_catalog["directory"] == str(rules_dir.resolve())
+    assert list(result.rule_catalog["chips"]) == ["gh3036", "gh3220"]
     assert result.rule_catalog["chips"] == {
         "gh3036": ("a.yml",),
         "gh3220": ("z.yaml",),
@@ -73,6 +78,7 @@ def test_config_show_returns_sorted_rule_catalog(isolated_config: Path, tmp_path
         "broken.yaml",
         "z.yaml",
     )
+    assert "broken.yaml" not in result.rule_catalog["chips"]
     assert result.rule_catalog["files"]["parse"] == ("a.yml", "z.yaml")
     assert result.rule_catalog["files"]["check"] == ("check.yaml",)
     assert result.rule_catalog["files"]["convert"] == ()
@@ -84,7 +90,9 @@ def test_config_show_missing_rule_catalog_directory_is_empty(isolated_config: Pa
 
     result = run_config(ConfigRequest(ConfigAction.SHOW))
 
-    assert result.rule_catalog["files"]["chip"] == ()
+    for rule_type in RULE_CATALOG_TYPES:
+        assert rule_type in result.rule_catalog["files"]
+        assert result.rule_catalog["files"][rule_type] == ()
     assert result.rule_catalog["chips"] == {}
 
 
