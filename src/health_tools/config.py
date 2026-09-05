@@ -73,7 +73,7 @@ def scan_rule_catalog(rules_dir: Path) -> dict:
             names = []
         files[rule_type] = tuple(names)
 
-    chips = {}
+    chips: dict[str, list[str]] = {}
     for filename in files["chip"]:
         try:
             with (resolved_dir / "chip" / filename).open("r", encoding="utf-8") as handle:
