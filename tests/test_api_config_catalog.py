@@ -54,12 +54,14 @@ def test_config_show_sorts_rules_and_keeps_broken_yaml_out_of_chips(
     chip_dir = rules_dir / "chip"
     parse_dir = rules_dir / "parse"
     classify_dir = rules_dir / "classify"
+    convert_dir = rules_dir / "convert"
     evaluate_dir = rules_dir / "evaluate"
     analysis_dir = rules_dir / "analysis"
     check_dir = rules_dir / "check"
     chip_dir.mkdir(parents=True)
     parse_dir.mkdir()
     classify_dir.mkdir()
+    convert_dir.mkdir()
     evaluate_dir.mkdir()
     analysis_dir.mkdir()
     check_dir.mkdir()
@@ -69,6 +71,8 @@ def test_config_show_sorts_rules_and_keeps_broken_yaml_out_of_chips(
     (parse_dir / "z.yaml").write_text("{}\n", encoding="utf-8")
     (parse_dir / "a.yml").write_text("{}\n", encoding="utf-8")
     (classify_dir / "classify.yaml").write_text("{}\n", encoding="utf-8")
+    (convert_dir / "z.yaml").write_text("{}\n", encoding="utf-8")
+    (convert_dir / "a.yml").write_text("{}\n", encoding="utf-8")
     (evaluate_dir / "evaluate.yml").write_text("{}\n", encoding="utf-8")
     (analysis_dir / "analysis.yaml").write_text("{}\n", encoding="utf-8")
     (check_dir / "check.yaml").write_text("{}\n", encoding="utf-8")
@@ -89,10 +93,10 @@ def test_config_show_sorts_rules_and_keeps_broken_yaml_out_of_chips(
     )
     assert result.rule_catalog["files"]["parse"] == ("a.yml", "z.yaml")
     assert result.rule_catalog["files"]["classify"] == ("classify.yaml",)
+    assert result.rule_catalog["files"]["convert"] == ("a.yml", "z.yaml")
     assert result.rule_catalog["files"]["evaluate"] == ("evaluate.yml",)
     assert result.rule_catalog["files"]["analysis"] == ("analysis.yaml",)
     assert result.rule_catalog["files"]["check"] == ("check.yaml",)
-    assert result.rule_catalog["files"]["convert"] == ()
 
 
 def test_config_show_missing_rule_catalog_directory_is_empty(isolated_config: Path, tmp_path: Path):
