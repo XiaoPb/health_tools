@@ -1,6 +1,6 @@
 """全局配置命令"""
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Optional
 
 import click
@@ -222,8 +222,7 @@ def _sorted_catalog_names(values: object) -> list[str]:
     """规范化并排序 API 返回的规则文件名集合。"""
     if isinstance(values, (str, bytes)):
         return [str(values)] if values else []
-    try:
-        names = [str(value) for value in values]  # type: ignore[union-attr]
-    except TypeError:
+    if not isinstance(values, Sequence):
         return []
+    names = [str(value) for value in values]
     return sorted(names, key=lambda value: (value.casefold(), value))

@@ -71,7 +71,7 @@ def test_cfg_show_prints_offline_versions_and_rule_catalog(monkeypatch, tmp_path
     rules_dir = config_dir / "rules"
     for rule_type in ("chip", "parse", "check"):
         (rules_dir / rule_type).mkdir(parents=True)
-    (rules_dir / "chip" / "gh3036.yaml").write_text("chip: gh3036\n", encoding="utf-8")
+    (rules_dir / "chip" / "catalog_chip.yaml").write_text("chip: catalog-chip\n", encoding="utf-8")
     (rules_dir / "parse" / "parse.yaml").write_text("{}\n", encoding="utf-8")
     (rules_dir / "check" / "check.yaml").write_text("{}\n", encoding="utf-8")
     monkeypatch.setattr(config_module, "CONFIG_DIR", config_dir)
@@ -90,8 +90,11 @@ def test_cfg_show_prints_offline_versions_and_rule_catalog(monkeypatch, tmp_path
     assert result.exit_code == 0, result.output
     assert "gh3036" in result.output
     assert "v1" in result.output
-    assert "parse.yaml" in result.output
-    assert "check.yaml" in result.output
+    assert "规则目录:" in result.output
+    assert "支持芯片:" in result.output
+    assert "    catalog-chip: catalog_chip.yaml" in result.output
+    assert "    parse（解析）: parse.yaml" in result.output
+    assert "    check（检查）: check.yaml" in result.output
 
 
 def test_cli_parse_help():
