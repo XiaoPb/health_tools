@@ -787,9 +787,7 @@ class RuleValidator:
                 "increasing",
                 "decreasing",
             }:
-                errors.append(
-                    "'split.column_direction' 必须是 increasing 或 decreasing"
-                )
+                errors.append("'split.column_direction' 必须是 increasing 或 decreasing")
             if "by_column" not in config:
                 errors.append("'split.column_direction' 仅在 by_column 模式下有效")
         if "by_size" in config and (

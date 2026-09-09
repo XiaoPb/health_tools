@@ -44,8 +44,7 @@ def split_by_column_value(
 
     if column_direction not in (None, "increasing", "decreasing"):
         raise ValueError(
-            "column_direction 必须是 increasing、decreasing 或 None: "
-            f"{column_direction}"
+            "column_direction 必须是 increasing、decreasing 或 None: " f"{column_direction}"
         )
 
     value_matches = col_data.eq(value).fillna(False).to_numpy(dtype=bool)
