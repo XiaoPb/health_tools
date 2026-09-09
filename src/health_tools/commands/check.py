@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
 
 @click.command("check")
-@click.option("-i", "--input", "input_path", help="输入CSV文件或目录")
+@click.option("-i", "--input", "input_path", help="输入CSV文件或目录；分拣模式下为源CSV根目录")
 @click.option("-r", "--rule", "rule_file", help="check 规则文件路径或内置规则名")
 @click.option("-c", "--chip", "chip_name", help="芯片型号 (如 gh3036, gh3220)，不指定则自动识别")
 @click.option(
@@ -98,7 +98,11 @@ if TYPE_CHECKING:
 )
 @click.option("--sort", "sort_report", is_flag=True, help="读取检查报告并分拣正常/异常文件")
 @click.option(
-    "--report", "report_path", type=click.Path(), default=None, help="分拣使用的检查报告路径"
+    "--report",
+    "report_path",
+    type=click.Path(),
+    default=None,
+    help="分拣使用的检查报告路径，支持 .csv 和 .xlsx",
 )
 @click.option("--sort-output", "sort_output", type=click.Path(), default=None, help="分拣输出目录")
 @click.option("-w", "--workers", type=int, default=1, help="并行线程数 (默认1)")

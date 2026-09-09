@@ -7,14 +7,14 @@
 ```bash
 ghealth_tool check -i <input> [options]
 ghealth_tool chk -i <input> [options]
-ghealth_tool check --sort --sort-output <output_dir> [--report <check_report.csv>]
+ghealth_tool check --sort --sort-output <output_dir> [--report <report.csv 或 report.xlsx>]
 ```
 
 ## 参数
 
 | 参数 | 说明 |
 |------|------|
-| `-i/--input` | 输入 CSV 文件或目录，普通检查模式必需 |
+| `-i/--input` | 普通检查模式为输入 CSV 文件或目录（必需）；分拣模式下为源 CSV 根目录 |
 | `-r/--rule` | check 规则文件路径或内置规则名；支持用户规则目录、包内规则和绝对路径 |
 | `-c/--chip` | 芯片型号，不指定则尝试从 CSV info 行自动识别 |
 | `--checks` | 指定检查项：`range,ipd,frame,center,acc,agc,ref`。不指定规则文件时默认执行 `range,ipd,frame,center,acc,agc`；`ref` 仅在显式指定且提供金标列时执行。使用 `-r` 时按规则文件中的 `checks` 声明执行 |
@@ -40,8 +40,8 @@ ghealth_tool check --sort --sort-output <output_dir> [--report <check_report.csv
 | `--reference-detail-output` | 输出金标异常文件的秒采样 `time,ref,online,comp` 证据 CSV 目录 |
 | `--scene-regex` | 按文件相对路径提取场景；正则需包含 `(?P<scene>...)`，可包含 `(?P<name>...)` 和 `(?P<hand>...)`，未匹配或可选组缺失时为 `default` |
 | `-o/--output` | 检查报告输出路径，支持 .csv 或 .xlsx；.xlsx 时生成多工作表报告且不生成报告 CSV，默认 `<path>/check_report.csv` |
-| `--sort` | 读取检查报告并分拣正常/异常文件 |
-| `--report` | 分拣使用的检查报告路径 |
+| `--sort` | 读取已有 `.csv` 或 `.xlsx` 检查报告并分拣正常/异常源文件；不会重新检查 |
+| `--report` | 分拣使用的检查报告路径，支持 `.csv` 或 `.xlsx` |
 | `--sort-output` | 分拣输出目录 |
 | `-w/--workers` | 请求的并行线程数，默认 1；文件检查线程最多为 32 个。未指定时单线程处理，适合大型 CSV；显式指定大于 1 的值才启用并行 |
 | `-v/--verbose` | 显示失败/跳过文件明细和检查项详情 |
@@ -123,7 +123,7 @@ mark 引用的指标必须由 `accuracy.methods` 或非空 `accuracy.thresholds`
 `comparison/metric/min/min_gap` 格式不兼容，校验时会直接报错。多条 mark 按 YAML 顺序匹配，
 第一条命中项决定主要异常说明和分拣目录。
 
-启用准确度时，`check_report.csv` 的列顺序固定为：文件名、芯片、总异常结果、场景分类、姓名、手别、主要异常项；随后为每个
+启用准确度时，`check_report.csv` 的列顺序固定为：文件名、芯片、`总异常(结果)`、场景分类、姓名、手别、主要异常项；随后为每个
 `checks` 检查项的“状态/摘要”列，以及 ACC 证据列（启用 ACC 时）；最后部分的核心列顺序为：
 
 ```text
@@ -240,9 +240,17 @@ Comp准确度样本数, Comp MAE, Comp RMSE, Comp相关系数, Comp ±5准确度
 
 ## 分拣报告
 
-`--sort` 只接受 CSV 检查报告；传入 `.xlsx` 报告会报错“分拣需要 CSV 检查报告；请传入
-.csv 报告，XLSX 暂不支持分拣”。`--sort` 模式读取 `check_report.csv`，按异常优先级为
-每个文件选择**唯一**分类；文件命中一个分类后只移动一次，并保留原始 `文件相对路径`：
+`--sort` 支持 `.csv` 和 `.xlsx` 检查报告，并且只读取已有报告，不会重新检查源 CSV。CSV
+按表头读取；XLSX 只读取工作表名严格为 `总表` 的工作表，从第 1 行读取中文表头。报告必须
+使用检查报告的中文列名，至少包含 `文件名`、`总异常(结果)` 和 `文件相对路径`；两种格式使用
+完全相同的异常分类和优先级规则。按异常优先级为每个文件选择**唯一**分类；文件命中一个分类
+后只移动一次，并保留原始 `文件相对路径`：
+
+分拣模式下，`-i/--input` 是源 CSV 根目录，报告中的 `文件相对路径` 会在该目录下解析。若
+未提供 `-i`，则在报告文件所在目录（`report.parent`）下解析。报告放在数据根目录之外时，
+必须显式指定 `-i`；否则出现“源文件不存在”通常表示源根目录与报告中的相对路径不匹配，使用
+`-i` 指向实际源 CSV 根目录即可修正。分拣会移动源文件，不会重新检查，也不会覆盖目标目录中
+已有的同名文件。
 
 1. 按 `issue_priority` 顺序选择首个命中的类别；未配置时使用内置默认顺序：帧 FAIL、范围 FAIL、ACC FAIL、
    时间戳 FAIL、帧 WARNING、金标 FAIL、ACC WARNING、居中 FAIL、准确度标定。
@@ -258,9 +266,8 @@ Comp准确度样本数, Comp MAE, Comp RMSE, Comp相关系数, Comp ±5准确度
 多项异常，只按生效的 `issue_priority` 第一项分类；因此默认顺序下明确的 FAIL 分类优先于首帧警告，首帧警告
 优先于 Ipd 等原低优先级检查项。
 
-报告必须包含 `文件相对路径` 列；旧报告缺少具体检查项列时，会按可识别的列分类，只有总异常
-结果时进入 `abnormal/total_fail/`。分拣不会覆盖目标同名文件，源文件不存在、路径非法或目标
-已存在时记录为跳过。
+旧报告缺少具体检查项列时，会按可识别的列分类，只有总异常结果时进入
+`abnormal/total_fail/`。源文件不存在、路径非法或目标已存在时记录为跳过。
 
 正常文件生成 `normal_files.csv`，异常文件统一生成一个 `abnormal_files.csv`。异常清单新增 `分类`
 列，常见值包括 `frame`、`range`、`acc_fail`、`acc_warning`、`timestamp`、`center`、
@@ -305,10 +312,10 @@ ghealth_tool check -i data/ --ref-hr-column REF_HR --ref-spo2-column REF_SPO2
 # 使用 50 Hz 数据和可配置阶跃阈值
 ghealth_tool check -i data/ --ref-hr-column hr_ref --ref-sample-rate 50 --ref-step-threshold 6
 
-# 读取既有 check 报告分拣（目录输入仅用于推导 data/check_report.csv，不会在同一次调用中重新检查）
-ghealth_tool check -i data/ --sort --sort-output sorted/
-# 也可显式覆盖报告路径
-ghealth_tool check --sort --report data/check_report.csv --sort-output sorted/
+# 先生成 XLSX 检查报告，再按报告分拣（--sort 不会重新检查）
+ghealth_tool check -i data/ -o reports/check_report.xlsx
+# 推荐：报告在 reports/，源 CSV 根目录为 data/
+ghealth_tool check -i data/ --sort --report reports/check_report.xlsx --sort-output sorted/
 # 输出示例：sorted/abnormal/frame/<原相对路径>
 
 # 使用完整 check 规则，规则中的 chip/列名/准确度策略可复用

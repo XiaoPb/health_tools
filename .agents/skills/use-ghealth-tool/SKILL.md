@@ -34,7 +34,7 @@ description: Use when a task involves ghealth_tool/GHealth Tools, PPG CSV or日�
 | 批量复制或按帧处理 | `process` | 输入必须是目录，必要时 `--split` |
 | 时域/频域/AC/FFT/STFT/PSD | `plot` | PSD 通常需要目录；保存图片加 `--no-show` |
 | 姿态/场景分类 | `classify` | 默认保留源文件；使用 `--copy`，需要时 `--report` |
-| 完整性/范围/ACC/金标 | `check` | `--sort` 会分拣源文件；XLSX 不能用于分拣 |
+| 完整性/范围/ACC/金标 | `check` | `--sort` 只读取已有 `.csv`/`.xlsx` 报告并移动源文件；报告在数据根目录外时用 `-i` 指定源 CSV 根目录 |
 | HR/SpO2 准确度 | `evaluate` | `--type hr|spo2`；列索引是 1-based |
 | SNR/CTR/Noise | `factory` | 确认 chip/rule、通道和最短时长 |
 | 配置/规则/离线版本 | `config` | `--init`、`--show`、`--add`、`--offline-path` |

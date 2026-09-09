@@ -86,9 +86,14 @@ def test_check_documentation_covers_rules_accuracy_and_sort_contract():
         "分类说明",
         "精简总表",
         "不再生成 CSV",
-        "分拣需要 CSV 检查报告",
+        "`总异常(结果)`",
+        "`--sort` 支持 `.csv` 和 `.xlsx`",
+        "-i/--input` 是源 CSV 根目录",
     ):
         assert keyword in command_doc or keyword in rules_doc
+
+    assert "分拣需要 CSV 检查报告" not in command_doc
+    assert "XLSX 暂不支持分拣" not in command_doc
 
     assert "## check 规则" in rules_doc
     assert "## parse 规则" in rules_doc
@@ -109,8 +114,8 @@ def test_check_documentation_covers_rules_accuracy_and_sort_contract():
     assert "列表中的项目按声明顺序优先" in command_doc
     assert "文件相对路径" in command_doc
     assert "`accuracy.comp_column` 可以省略" in command_doc
-    assert "读取既有 check 报告" in command_doc
-    assert "不会在同一次调用中重新检查" in command_doc
+    assert "读取已有 `.csv` 或 `.xlsx` 检查报告" in command_doc
+    assert "不会重新检查" in command_doc
     assert "issue_priority" in rules_doc
     assert "显式顺序优先，未指定项按内置默认顺序追加" in rules_doc
 

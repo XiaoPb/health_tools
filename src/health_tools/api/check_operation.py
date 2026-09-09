@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union, cast
 
 import numpy as np
 import pandas as pd
+from openpyxl import load_workbook  # type: ignore[import-untyped]
 
 from health_tools.api.context import ExecutionContext
 from health_tools.api.errors import RequestValidationError
@@ -957,21 +958,94 @@ def _write_sort_list(path: Path, rows: List[List[str]]) -> None:
         writer.writerows(rows)
 
 
+def _xlsx_cell_text(value: Any) -> str:
+    return "" if value is None else str(value).strip()
+
+
+def _is_sort_path_within_base(path: Path, base: Path) -> bool:
+    try:
+        resolved_base = base.resolve()
+        resolved_path = path.resolve()
+    except (OSError, RuntimeError):
+        return False
+    return resolved_path.is_relative_to(resolved_base)
+
+
+def _read_sort_report(report: Path) -> Tuple[List[str], List[Dict[str, str]]]:
+    suffix = report.suffix.lower()
+    if suffix == ".csv":
+        with report.open(newline="", encoding="utf-8-sig") as handle:
+            reader = csv.DictReader(handle)
+            rows = cast(List[Dict[str, str]], list(reader))
+            return cast(List[str], reader.fieldnames or []), rows
+    if suffix != ".xlsx":
+        displayed_suffix = report.suffix or "（无后缀）"
+        raise RequestValidationError(
+            f"不支持的检查报告格式 {displayed_suffix}: {report}；分拣仅支持 .csv 和 .xlsx"
+        )
+
+    workbook = None
+    try:
+        workbook = load_workbook(report, read_only=True, data_only=True)
+        if "总表" not in workbook.sheetnames:
+            raise RequestValidationError(
+                f"XLSX 检查报告缺少“总表”工作表: {report}；请使用 check 生成的报告"
+            )
+        value_rows = workbook["总表"].iter_rows(values_only=True)
+        header_values = next(value_rows, None)
+        if header_values is None:
+            return [], []
+        header = [_xlsx_cell_text(value) for value in header_values]
+        seen_headers = set()
+        duplicate_headers = set()
+        for column in header:
+            if column and column in seen_headers:
+                duplicate_headers.add(column)
+            seen_headers.add(column)
+        if duplicate_headers:
+            raise RequestValidationError(
+                "XLSX 检查报告表头包含重复列: "
+                f"{', '.join(sorted(duplicate_headers))}；请确保“总表”第 1 行的非空列名唯一"
+            )
+        rows = []
+        for values in value_rows:
+            cells = [_xlsx_cell_text(value) for value in values]
+            if not any(cells):
+                continue
+            rows.append(dict(zip(header, cells)))
+        return header, rows
+    except RequestValidationError:
+        raise
+    except Exception as exc:
+        raise RequestValidationError(
+            f"XLSX 检查报告损坏或无法读取: {report}；请确认文件完整且未被占用（{exc}）"
+        ) from exc
+    finally:
+        if workbook is not None:
+            workbook.close()
+
+
 def _sort_report(
-    report: Path, output: Path, issue_priority: Optional[Sequence[str]] = None
+    report: Path,
+    output: Path,
+    issue_priority: Optional[Sequence[str]] = None,
+    *,
+    source_root: Optional[Path] = None,
 ) -> Dict[str, int]:
-    if report.suffix.lower() != ".csv":
-        raise RequestValidationError("分拣需要 CSV 检查报告；请传入 .csv 报告，XLSX 暂不支持分拣")
-    with report.open(newline="", encoding="utf-8-sig") as handle:
-        rows = list(csv.DictReader(handle))
-    if not rows:
-        raise RequestValidationError(f"检查报告为空: {report}")
+    header, rows = _read_sort_report(report)
+    if not header or not any(column.strip() for column in header):
+        raise RequestValidationError(
+            f"检查报告为空或缺少表头: {report}；请确认第 1 行是中文报告列名"
+        )
     required = {"文件名", "总异常(结果)", "文件相对路径"}
-    missing = required - set(rows[0])
+    missing = required - set(header)
     if missing:
         raise RequestValidationError(f"检查报告缺少必要列: {', '.join(sorted(missing))}")
+    if not rows:
+        raise RequestValidationError(f"检查报告没有数据行: {report}；请确认报告包含待分拣记录")
     records: Dict[str, List[List[str]]] = {"normal": [], "abnormal": []}
     stats: Dict[str, int] = {"skipped": 0}
+    source_base = source_root if source_root is not None else report.parent
     for row in rows:
         relative_text = row.get("文件相对路径", "").strip()
         file_name = row.get("文件名", "").strip()
@@ -987,7 +1061,20 @@ def _sort_report(
             output / "normal" if category == "normal" else output / "abnormal" / category
         )
         destination = destination_root / relative
-        if relative.is_absolute() or ".." in relative.parts:
+        invalid_relative = (
+            relative.is_absolute()
+            or relative.anchor
+            or relative.drive
+            or relative.root
+            or ".." in relative.parts
+        )
+        source = source_base / relative
+        paths_within_bases = (
+            not invalid_relative
+            and _is_sort_path_within_base(source, source_base)
+            and _is_sort_path_within_base(destination, output)
+        )
+        if not paths_within_bases:
             records[bucket].append(
                 [
                     file_name,
@@ -1001,8 +1088,7 @@ def _sort_report(
             )
             stats["skipped"] += 1
             continue
-        source = report.parent / relative
-        if not source.exists() or destination.exists():
+        if not source.exists() or destination.exists() or destination.is_symlink():
             reason = "源文件不存在" if not source.exists() else "目标文件已存在"
             records[bucket].append(
                 [
@@ -1047,10 +1133,20 @@ def run_check(request: CheckRequest, *, context: Optional[ExecutionContext] = No
         if request.sort_output is None:
             raise RequestValidationError("分拣模式需要 sort_output")
         sort_report_path = request.report_path or Path.cwd() / "check_report.csv"
+        source_root = sort_report_path.parent
+        if request.input_path is not None:
+            source_root = _require_path(request.input_path)
+            if not source_root.is_dir():
+                raise RequestValidationError(f"分拣输入必须是目录: {source_root}")
         _require_path(sort_report_path, "检查报告")
         ctx.check_cancelled("sort")
         ctx.emit(ProgressEvent("check", "sort", 0, 1, "分拣文件", str(sort_report_path)))
-        counts = _sort_report(sort_report_path, request.sort_output, request.issue_priority)
+        counts = _sort_report(
+            sort_report_path,
+            request.sort_output,
+            request.issue_priority,
+            source_root=source_root,
+        )
         sort_artifacts = (
             request.sort_output / "normal_files.csv",
             request.sort_output / "abnormal_files.csv",
