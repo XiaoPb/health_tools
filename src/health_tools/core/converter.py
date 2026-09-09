@@ -49,7 +49,12 @@ class DataConverter:
         if split.get("by_time") and split.get("time_column"):
             return split_by_time(df, split["time_column"], float(split["by_time"]))
         if split.get("by_column"):
-            return split_by_column_value(df, split["by_column"], split.get("column_value", 0))
+            return split_by_column_value(
+                df,
+                split["by_column"],
+                split.get("column_value", 0),
+                column_direction=split.get("column_direction"),
+            )
         return [df]
 
     def _convert_segment(self, df: pd.DataFrame) -> pd.DataFrame:

@@ -412,6 +412,54 @@ def test_validate_convert_rule_accepts_valid_split(tmp_path: Path):
     assert RuleValidator.validate_file(path) == []
 
 
+@pytest.mark.parametrize("direction", ["increasing", "decreasing"])
+def test_validate_convert_rule_accepts_column_direction(tmp_path: Path, direction: str):
+    path = tmp_path / "convert" / f"{direction}.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "version: '1.0'\n"
+        "column_mapping: {frame_cnt: FRAME_ID}\n"
+        "split:\n"
+        "  by_column: frame_cnt\n"
+        "  column_value: 0\n"
+        f"  column_direction: {direction}\n",
+        encoding="utf-8",
+    )
+
+    assert RuleValidator.validate_file(path) == []
+
+
+@pytest.mark.parametrize("direction", ["ascending", 1, True, ["increasing"]])
+def test_validate_convert_rule_rejects_invalid_column_direction(direction):
+    errors = RuleValidator.validate(
+        {
+            "version": "1.0",
+            "column_mapping": {"frame_cnt": "FRAME_ID"},
+            "split": {
+                "by_column": "frame_cnt",
+                "column_direction": direction,
+            },
+        },
+        "convert",
+    )
+
+    assert any("column_direction" in error for error in errors)
+    assert any("increasing" in error and "decreasing" in error for error in errors)
+
+
+def test_validate_convert_rule_rejects_direction_without_by_column():
+    errors = RuleValidator.validate(
+        {
+            "version": "1.0",
+            "column_mapping": {"frame_cnt": "FRAME_ID"},
+            "split": {"by_size": 100, "column_direction": "increasing"},
+        },
+        "convert",
+    )
+
+    assert any("column_direction" in error and "by_column" in error for error in errors)
+
+
 def test_validate_convert_rule_rejects_invalid_split(tmp_path: Path):
     path = tmp_path / "convert" / "bad.yaml"
     path.parent.mkdir(parents=True, exist_ok=True)

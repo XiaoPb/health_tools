@@ -476,6 +476,34 @@ def test_convert_split_forward_fill_resets_at_frame_boundary():
     ]
 
 
+def test_convert_split_combines_column_value_and_direction():
+    import pandas as pd
+
+    rule = ConvertRule(
+        column_mapping={"frame_cnt": "FRAME_ID", "value": "VALUE"},
+        split={
+            "by_column": "frame_cnt",
+            "column_value": 0,
+            "column_direction": "increasing",
+        },
+    )
+    converter = DataConverter(rule)
+    frame = pd.DataFrame(
+        {
+            "frame_cnt": [0, 1, 500, 10, 11, 0, 1],
+            "value": [1, 2, 3, 4, 5, 6, 7],
+        }
+    )
+
+    chunks = converter.convert_split(frame)
+
+    assert [chunk["FRAME_ID"].tolist() for chunk in chunks] == [
+        [0, 1, 500],
+        [10, 11],
+        [0, 1],
+    ]
+
+
 def test_convert_split_by_size_returns_multiple_chunks():
     import pandas as pd
 

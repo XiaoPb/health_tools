@@ -236,6 +236,37 @@ def test_run_convert_single_file_with_rule_split_writes_chunks(tmp_path: Path):
     assert (tmp_path / "out_2.csv").exists()
 
 
+def test_run_convert_yaml_combines_value_and_direction_split(tmp_path: Path):
+    import pandas as pd
+
+    source = tmp_path / "source.csv"
+    source.write_text(
+        "frame_cnt,value\n0,1\n1,2\n500,3\n10,4\n11,5\n0,6\n1,7\n",
+        encoding="utf-8",
+    )
+    rule = tmp_path / "convert" / "direction_split.yaml"
+    rule.parent.mkdir()
+    rule.write_text(
+        "version: '1.0'\n"
+        "column_mapping:\n  frame_cnt: FRAME_ID\n  value: VALUE\n"
+        "split:\n"
+        "  by_column: frame_cnt\n"
+        "  column_value: 0\n"
+        "  column_direction: increasing\n",
+        encoding="utf-8",
+    )
+
+    result = run_convert(ConvertRequest(source, tmp_path / "out.csv", rule_file=str(rule)))
+
+    assert result.ok_count == 1
+    assert len(result.artifacts) == 3
+    assert [pd.read_csv(path)["FRAME_ID"].tolist() for path in result.artifacts] == [
+        [0, 1, 500],
+        [10, 11],
+        [0, 1],
+    ]
+
+
 def test_run_convert_merge_with_rule_split_writes_chunks(tmp_path: Path):
     input_dir = tmp_path / "input"
     input_dir.mkdir()

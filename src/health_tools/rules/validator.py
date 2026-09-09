@@ -781,6 +781,17 @@ class RuleValidator:
                 or isinstance(config["column_value"], bool)
             ):
                 errors.append("'split.column_value' 必须是数字")
+        if "column_direction" in config:
+            direction = config["column_direction"]
+            if not isinstance(direction, str) or direction not in {
+                "increasing",
+                "decreasing",
+            }:
+                errors.append(
+                    "'split.column_direction' 必须是 increasing 或 decreasing"
+                )
+            if "by_column" not in config:
+                errors.append("'split.column_direction' 仅在 by_column 模式下有效")
         if "by_size" in config and (
             not isinstance(config["by_size"], int)
             or isinstance(config["by_size"], bool)
@@ -803,6 +814,7 @@ class RuleValidator:
         unknown = set(config) - {
             "by_column",
             "column_value",
+            "column_direction",
             "by_size",
             "by_time",
             "time_column",
