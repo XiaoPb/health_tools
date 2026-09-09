@@ -212,7 +212,58 @@ def test_cli_classify_help():
 def test_cli_split_help():
     runner = CliRunner()
     result = runner.invoke(main, ["split", "--help"])
+
     assert result.exit_code == 0
+    assert "--column-direction" in result.output
+    assert "increasing" in result.output
+    assert "decreasing" in result.output
+
+
+def test_cli_split_rejects_invalid_column_direction(tmp_path):
+    result = CliRunner().invoke(
+        main,
+        [
+            "split",
+            "-i",
+            str(tmp_path / "input.csv"),
+            "-o",
+            str(tmp_path / "output"),
+            "--column-direction",
+            "ascending",
+        ],
+    )
+
+    assert result.exit_code == 2
+    assert "Invalid value for '--column-direction'" in result.output
+
+
+def test_cli_split_passes_column_direction_to_request(monkeypatch, tmp_path):
+    from health_tools.api import BatchResult
+
+    captured = {}
+
+    def fake_run_split(request, *, context=None):
+        captured["request"] = request
+        return BatchResult("split")
+
+    monkeypatch.setattr("health_tools.api.run_split", fake_run_split)
+    result = CliRunner().invoke(
+        main,
+        [
+            "split",
+            "-i",
+            str(tmp_path / "input.csv"),
+            "-o",
+            str(tmp_path / "output"),
+            "--by-column",
+            "frame_cnt",
+            "--column-direction",
+            "decreasing",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert captured["request"].column_direction == "decreasing"
 
 
 @pytest.mark.parametrize("command", ["evaluate", "classify", "offline", "plot", "analyze"])

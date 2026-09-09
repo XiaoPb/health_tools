@@ -518,6 +518,7 @@ def run_split(request: SplitRequest, *, context: Optional[ExecutionContext] = No
                 by_size=request.by_size,
                 by_time=request.by_time,
                 time_column=request.time_column,
+                column_direction=request.column_direction,
             )
         except Exception as exc:
             from health_tools.utils.reporting import result_from_exception

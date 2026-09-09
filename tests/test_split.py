@@ -118,3 +118,31 @@ def test_run_split_directory_skips_bad_csv(tmp_path: Path):
     assert result.ok_count == 1
     assert result.skip_count == 1
     assert len(result.artifacts) == 2
+
+
+def test_run_split_applies_increasing_column_direction(tmp_path: Path):
+    from health_tools.api import SplitRequest, run_split
+
+    source = tmp_path / "source.csv"
+    source.write_text(
+        "frame_cnt,value\n0,1\n1,2\n500,3\n10,4\n11,5\n0,6\n1,7\n",
+        encoding="utf-8",
+    )
+
+    result = run_split(
+        SplitRequest(
+            source,
+            tmp_path / "output",
+            by_column="frame_cnt",
+            column_value=0,
+            column_direction="increasing",
+        )
+    )
+
+    assert result.ok_count == 1
+    assert len(result.artifacts) == 3
+    assert [pd.read_csv(path)["frame_cnt"].tolist() for path in result.artifacts] == [
+        [0, 1, 500],
+        [10, 11],
+        [0, 1],
+    ]

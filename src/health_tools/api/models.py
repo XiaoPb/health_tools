@@ -353,6 +353,7 @@ class SplitRequest:
     by_time: Optional[float] = None
     time_column: Optional[str] = None
     filter_name: Optional[str] = None
+    column_direction: Optional[str] = None
 
 
 @dataclass(frozen=True)

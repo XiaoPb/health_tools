@@ -13,6 +13,11 @@ console = Console()
 @click.option("-c", "--chip", "chip_name", help="芯片类型（决定CSV格式）")
 @click.option("--by-column", "by_column", default="FRAME_ID", help="按指定列分割（默认: FRAME_ID）")
 @click.option("--column-value", "column_value", default=0, type=float, help="分割值（默认: 0）")
+@click.option(
+    "--column-direction",
+    type=click.Choice(["increasing", "decreasing"]),
+    help="列预期方向；反向变化时开始新段",
+)
 @click.option("--by-size", "by_size", type=int, help="按行数分割")
 @click.option("--by-time", "by_time", type=float, help="按时间分割（秒）")
 @click.option("--time-column", "time_column", help="时间列名")
@@ -26,6 +31,7 @@ def split_cmd(
     chip_name: Optional[str],
     by_column: str,
     column_value: float,
+    column_direction: Optional[str],
     by_size: Optional[int],
     by_time: Optional[float],
     time_column: Optional[str],
@@ -45,6 +51,7 @@ def split_cmd(
                     chip_name=chip_name,
                     by_column=by_column,
                     column_value=column_value,
+                    column_direction=column_direction,
                     by_size=by_size,
                     by_time=by_time,
                     time_column=time_column,

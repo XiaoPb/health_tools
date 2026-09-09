@@ -165,6 +165,7 @@ class DataSplitter:
         by_time: Optional[float] = None,
         time_column: Optional[str] = None,
         verbose: bool = False,
+        column_direction: Optional[str] = None,
     ) -> List[Path]:
         """
         分割文件
@@ -177,6 +178,7 @@ class DataSplitter:
             by_size: 按行数分割
             by_time: 按时间分割（秒）
             time_column: 时间列名
+            column_direction: 列预期方向，反向变化时开始新段
             verbose: 详细输出
 
         Returns:
@@ -191,6 +193,7 @@ class DataSplitter:
             by_time=by_time,
             time_column=time_column,
             verbose=verbose,
+            column_direction=column_direction,
         )
         if result.status != "OK":
             return []
@@ -224,6 +227,7 @@ class DataSplitter:
         by_time: Optional[float] = None,
         time_column: Optional[str] = None,
         verbose: bool = False,
+        column_direction: Optional[str] = None,
     ) -> FileResult:
         """分割单个文件并返回结构化结果。"""
         input_file = Path(input_file)
@@ -250,7 +254,12 @@ class DataSplitter:
             elif by_time and time_column:
                 dfs = split_by_time(df, time_column, by_time)
             elif by_column:
-                dfs = split_by_column_value(df, by_column, column_value)
+                dfs = split_by_column_value(
+                    df,
+                    by_column,
+                    column_value,
+                    column_direction=column_direction,
+                )
             else:
                 dfs = [df]
 
@@ -298,6 +307,7 @@ class DataSplitter:
         filter_name: Optional[str] = None,
         verbose: bool = False,
         show_progress: bool = False,
+        column_direction: Optional[str] = None,
     ) -> List[Path]:
         """
         分割目录下所有文件
@@ -311,6 +321,7 @@ class DataSplitter:
             by_time: 按时间分割（秒）
             time_column: 时间列名
             filter_name: 文件名过滤（仅处理包含此字符串的文件）
+            column_direction: 列预期方向，反向变化时开始新段
             verbose: 详细输出
             show_progress: 是否显示进度条
 
@@ -333,12 +344,13 @@ class DataSplitter:
                 result = self.split_file_result(
                     file,
                     file_output_dir,
-                    by_column,
-                    column_value,
-                    by_size,
-                    by_time,
-                    time_column,
-                    verbose,
+                    by_column=by_column,
+                    column_value=column_value,
+                    by_size=by_size,
+                    by_time=by_time,
+                    time_column=time_column,
+                    verbose=verbose,
+                    column_direction=column_direction,
                 )
             except Exception as exc:
                 result = self._error_result(file, file_output_dir, exc)
