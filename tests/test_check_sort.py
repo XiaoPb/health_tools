@@ -781,6 +781,37 @@ def test_sort_rejects_resolved_path_outside_intended_base(tmp_path, escape_side)
     assert _read_csv(output / "normal_files.csv")[1][4] == "文件相对路径非法"
 
 
+def test_sort_moves_in_base_source_symlink_without_moving_its_target(tmp_path):
+    source_root = tmp_path / "source"
+    source_root.mkdir()
+    target = source_root / "target.csv"
+    target.write_text("target", encoding="utf-8")
+    source_link = source_root / "link.csv"
+    try:
+        source_link.symlink_to(target)
+    except OSError as exc:
+        pytest.skip(f"当前环境无法创建文件符号链接: {exc}")
+    report = source_root / "check_report.csv"
+    _write_report(
+        report,
+        [
+            ["文件名", "总异常(结果)", "文件相对路径"],
+            ["link.csv", "PASS", "link.csv"],
+        ],
+    )
+
+    output = tmp_path / "sorted"
+    stats = _sort_report(report, output)
+
+    moved_link = output / "normal" / "link.csv"
+    assert stats == {"normal": 1, "skipped": 0}
+    assert moved_link.is_symlink()
+    assert moved_link.read_text(encoding="utf-8") == "target"
+    assert target.read_text(encoding="utf-8") == "target"
+    assert not source_link.exists()
+    assert not source_link.is_symlink()
+
+
 def test_sort_rejects_corrupt_xlsx_report_with_actionable_message(tmp_path):
     report = tmp_path / "check_report.xlsx"
     report.write_bytes(b"not an xlsx workbook")

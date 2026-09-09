@@ -962,13 +962,13 @@ def _xlsx_cell_text(value: Any) -> str:
     return "" if value is None else str(value).strip()
 
 
-def _resolve_sort_path(path: Path, base: Path) -> Optional[Path]:
+def _is_sort_path_within_base(path: Path, base: Path) -> bool:
     try:
         resolved_base = base.resolve()
         resolved_path = path.resolve()
     except (OSError, RuntimeError):
-        return None
-    return resolved_path if resolved_path.is_relative_to(resolved_base) else None
+        return False
+    return resolved_path.is_relative_to(resolved_base)
 
 
 def _read_sort_report(report: Path) -> Tuple[List[str], List[Dict[str, str]]]:
@@ -1068,11 +1068,13 @@ def _sort_report(
             or relative.root
             or ".." in relative.parts
         )
-        source = (
-            None if invalid_relative else _resolve_sort_path(source_base / relative, source_base)
+        source = source_base / relative
+        paths_within_bases = (
+            not invalid_relative
+            and _is_sort_path_within_base(source, source_base)
+            and _is_sort_path_within_base(destination, output)
         )
-        resolved_destination = None if invalid_relative else _resolve_sort_path(destination, output)
-        if invalid_relative or source is None or resolved_destination is None:
+        if not paths_within_bases:
             records[bucket].append(
                 [
                     file_name,
@@ -1086,7 +1088,7 @@ def _sort_report(
             )
             stats["skipped"] += 1
             continue
-        if not source.exists() or resolved_destination.exists():
+        if not source.exists() or destination.exists():
             reason = "源文件不存在" if not source.exists() else "目标文件已存在"
             records[bucket].append(
                 [
@@ -1101,8 +1103,8 @@ def _sort_report(
             )
             stats["skipped"] += 1
             continue
-        resolved_destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(source), str(resolved_destination))
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(source), str(destination))
         records[bucket].append(
             [
                 file_name,
