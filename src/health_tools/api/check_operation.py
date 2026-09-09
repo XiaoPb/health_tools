@@ -1088,7 +1088,7 @@ def _sort_report(
             )
             stats["skipped"] += 1
             continue
-        if not source.exists() or destination.exists():
+        if not source.exists() or destination.exists() or destination.is_symlink():
             reason = "源文件不存在" if not source.exists() else "目标文件已存在"
             records[bucket].append(
                 [

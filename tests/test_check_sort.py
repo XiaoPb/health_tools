@@ -557,6 +557,40 @@ def test_sort_report_skips_existing_target(tmp_path):
     assert "目标文件已存在" in rows[1][4]
 
 
+def test_api_sort_report_skips_broken_destination_symlink(tmp_path):
+    src = tmp_path / "src"
+    src.mkdir()
+    source = src / "ok.csv"
+    source.write_text("new", encoding="utf-8")
+    report = src / "check_report.csv"
+    _write_report(
+        report,
+        [
+            ["文件名", "芯片", "总异常(结果)", "文件相对路径"],
+            ["ok.csv", "gh3220", "PASS", "ok.csv"],
+        ],
+    )
+    output = tmp_path / "sorted"
+    destination = output / "normal" / "ok.csv"
+    outside_target = output / "outside-target" / "victim.csv"
+    destination.parent.mkdir(parents=True)
+    outside_target.parent.mkdir()
+    try:
+        destination.symlink_to(outside_target)
+    except OSError as exc:
+        pytest.skip(f"当前环境无法创建文件符号链接: {exc}")
+
+    stats = _sort_report(report, output)
+
+    assert stats == {"skipped": 1}
+    assert source.read_text(encoding="utf-8") == "new"
+    assert destination.is_symlink()
+    assert not outside_target.exists()
+    rows = _read_csv(output / "normal_files.csv")
+    assert rows[1][3] == "跳过"
+    assert "目标文件已存在" in rows[1][4]
+
+
 def test_sort_report_requires_relative_path_column(tmp_path):
     report = tmp_path / "check_report.csv"
     _write_report(report, [["文件名", "芯片", "总异常(结果)"], ["ok.csv", "gh3220", "PASS"]])
