@@ -962,6 +962,15 @@ def _xlsx_cell_text(value: Any) -> str:
     return "" if value is None else str(value).strip()
 
 
+def _resolve_sort_path(path: Path, base: Path) -> Optional[Path]:
+    try:
+        resolved_base = base.resolve()
+        resolved_path = path.resolve()
+    except (OSError, RuntimeError):
+        return None
+    return resolved_path if resolved_path.is_relative_to(resolved_base) else None
+
+
 def _read_sort_report(report: Path) -> Tuple[List[str], List[Dict[str, str]]]:
     suffix = report.suffix.lower()
     if suffix == ".csv":
@@ -987,6 +996,17 @@ def _read_sort_report(report: Path) -> Tuple[List[str], List[Dict[str, str]]]:
         if header_values is None:
             return [], []
         header = [_xlsx_cell_text(value) for value in header_values]
+        seen_headers = set()
+        duplicate_headers = set()
+        for column in header:
+            if column and column in seen_headers:
+                duplicate_headers.add(column)
+            seen_headers.add(column)
+        if duplicate_headers:
+            raise RequestValidationError(
+                "XLSX 检查报告表头包含重复列: "
+                f"{', '.join(sorted(duplicate_headers))}；请确保“总表”第 1 行的非空列名唯一"
+            )
         rows = []
         for values in value_rows:
             cells = [_xlsx_cell_text(value) for value in values]
@@ -1041,7 +1061,18 @@ def _sort_report(
             output / "normal" if category == "normal" else output / "abnormal" / category
         )
         destination = destination_root / relative
-        if relative.is_absolute() or ".." in relative.parts:
+        invalid_relative = (
+            relative.is_absolute()
+            or relative.anchor
+            or relative.drive
+            or relative.root
+            or ".." in relative.parts
+        )
+        source = (
+            None if invalid_relative else _resolve_sort_path(source_base / relative, source_base)
+        )
+        resolved_destination = None if invalid_relative else _resolve_sort_path(destination, output)
+        if invalid_relative or source is None or resolved_destination is None:
             records[bucket].append(
                 [
                     file_name,
@@ -1055,8 +1086,7 @@ def _sort_report(
             )
             stats["skipped"] += 1
             continue
-        source = source_base / relative
-        if not source.exists() or destination.exists():
+        if not source.exists() or resolved_destination.exists():
             reason = "源文件不存在" if not source.exists() else "目标文件已存在"
             records[bucket].append(
                 [
@@ -1071,8 +1101,8 @@ def _sort_report(
             )
             stats["skipped"] += 1
             continue
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(source), str(destination))
+        resolved_destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(source), str(resolved_destination))
         records[bucket].append(
             [
                 file_name,

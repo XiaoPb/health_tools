@@ -714,6 +714,73 @@ def test_sort_xlsx_uses_explicit_source_root(tmp_path):
     assert (output / "normal" / "ok.csv").read_text(encoding="utf-8") == "ok"
 
 
+@pytest.mark.skipif(Path(r"\outside").root != "\\", reason="仅适用于 Windows 路径语义")
+def test_sort_rejects_windows_rooted_relative_path_without_touching_outside_file(tmp_path):
+    source_root = tmp_path / "source"
+    source_root.mkdir()
+    outside = tmp_path / "outside" / "victim.csv"
+    outside.parent.mkdir()
+    outside.write_text("outside", encoding="utf-8")
+    relative_text = str(outside)[len(outside.drive) :]
+    assert not Path(relative_text).is_absolute()
+    assert Path(relative_text).anchor
+    report = source_root / "check_report.csv"
+    _write_report(
+        report,
+        [
+            ["文件名", "总异常(结果)", "文件相对路径"],
+            ["victim.csv", "PASS", relative_text],
+        ],
+    )
+
+    output = tmp_path / "sorted"
+    stats = _sort_report(report, output)
+
+    assert stats == {"skipped": 1}
+    assert outside.read_text(encoding="utf-8") == "outside"
+    assert _read_csv(output / "normal_files.csv")[1][4] == "文件相对路径非法"
+
+
+@pytest.mark.parametrize("escape_side", ["source", "destination"])
+def test_sort_rejects_resolved_path_outside_intended_base(tmp_path, escape_side):
+    source_root = tmp_path / "source"
+    source_root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    output = tmp_path / "sorted"
+    relative = Path("linked") / "victim.csv"
+
+    if escape_side == "source":
+        source = outside / "victim.csv"
+        source.write_text("source", encoding="utf-8")
+        link = source_root / "linked"
+    else:
+        source = source_root / relative
+        source.parent.mkdir()
+        source.write_text("source", encoding="utf-8")
+        (output / "normal").mkdir(parents=True)
+        link = output / "normal" / "linked"
+    try:
+        link.symlink_to(outside, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"当前环境无法创建目录符号链接: {exc}")
+
+    report = source_root / "check_report.csv"
+    _write_report(
+        report,
+        [
+            ["文件名", "总异常(结果)", "文件相对路径"],
+            ["victim.csv", "PASS", str(relative)],
+        ],
+    )
+
+    stats = _sort_report(report, output)
+
+    assert stats == {"skipped": 1}
+    assert source.read_text(encoding="utf-8") == "source"
+    assert _read_csv(output / "normal_files.csv")[1][4] == "文件相对路径非法"
+
+
 def test_sort_rejects_corrupt_xlsx_report_with_actionable_message(tmp_path):
     report = tmp_path / "check_report.xlsx"
     report.write_bytes(b"not an xlsx workbook")
@@ -771,6 +838,23 @@ def test_sort_rejects_xlsx_missing_required_columns(tmp_path):
     assert "检查报告缺少必要列" in message
     assert "总异常(结果)" in message
     assert "文件相对路径" in message
+
+
+def test_sort_rejects_duplicate_nonempty_normalized_xlsx_headers(tmp_path):
+    report = tmp_path / "check_report.xlsx"
+    _write_xlsx_report(
+        report,
+        [
+            ["文件名", "总异常(结果)", "文件相对路径", " 文件相对路径 "],
+            ["sample.csv", "PASS", "safe.csv", "other.csv"],
+        ],
+    )
+    output = tmp_path / "sorted"
+
+    with pytest.raises(RequestValidationError, match="XLSX 检查报告表头包含重复列.*文件相对路径"):
+        _sort_report(report, output)
+
+    assert not output.exists()
 
 
 def test_sort_accepts_uppercase_csv_suffix(tmp_path):
