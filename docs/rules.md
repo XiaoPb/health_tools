@@ -580,7 +580,7 @@ csv:
 
 column_mapping:
   time: TimeStamp
-  frame: FRAME_ID
+  frame_cnt: FRAME_ID
   acc[0]: ACCX          # [] 是字面量，acc[0] 即源列名
   acc[1]: ACCY
   acc[2]: ACCZ
@@ -597,8 +597,9 @@ expand_repeat:
 forward_fill:
   - polar_hr
 split:
-  by_column: frame      # 先分割再转换；列值等于 column_value 时开始新段（须为映射前的源列名）
+  by_column: frame_cnt  # 先分割再转换；值命中或方向反向时开始新段（须为映射前的源列名）
   column_value: 0
+  column_direction: increasing  # increasing/decreasing，可选
 
 classify:
   default: unclassified
@@ -629,7 +630,7 @@ classify:
 | `computed` | object | 计算列，见下 |
 | `expand_repeat` | object | 列重复扩展 `{列: 次数}` |
 | `forward_fill` | list | 前值填充列 |
-| `split` | object | 先分割再转换；支持 by_column/by_size/by_time 三选一 |
+| `split` | object | 先分割再转换；支持 by_column/by_size/by_time 三选一，by_column 可按值和方向组合 |
 | `classify` | object | 转换后分类配置；支持完整 classify 规则参数 |
 | `extra_source` | object/list | 外部参考文件合并，见下 |
 
@@ -644,11 +645,15 @@ classify:
 | 字段 | 说明 |
 |---|---|
 | `by_column` | 按列值分割（须为映射前的源列名）；`column_value` 为该列触发新段的值（默认 0） |
+| `column_direction` | 可选；`increasing` 表示当前值小于前值时切分，`decreasing` 表示当前值大于前值时切分；仅用于 `by_column` |
 | `by_size` | 按行数分割（正整数） |
 | `by_time` | 按时间分割（秒，正数），需配合 `time_column` |
 
 三种模式互斥。规则配置 `split` 时优先于 CLI `--split`；`--split` 仅在未配置规则
 `split` 时按转换后的行数分割输出（仅合并模式）。
+
+`column_value` 与 `column_direction` 同时配置时采用 OR 组合：任一条件命中就开始新段，
+边界按原始行序排序并去重，边界行作为新段首行。相等值、空值和非数字相邻对不触发方向切分。
 
 ### classify
 

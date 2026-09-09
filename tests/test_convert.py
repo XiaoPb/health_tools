@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from health_tools.core.converter import DataConverter
 from health_tools.models.rules import ConvertRule
 
@@ -515,6 +517,35 @@ def test_convert_split_by_size_returns_multiple_chunks():
     chunks = converter.convert_split(df)
 
     assert [len(chunk) for chunk in chunks] == [2, 2, 1]
+
+
+@pytest.mark.parametrize(
+    "generator_path",
+    [
+        "health_tools.api.file_operations._generate_convert_template",
+        "health_tools.commands.convert._generate_rule_template",
+    ],
+)
+def test_convert_template_mentions_column_direction(generator_path, tmp_path: Path):
+    from importlib import import_module
+
+    from health_tools.models.rules import ChipRule
+
+    module_name, function_name = generator_path.rsplit(".", 1)
+    generator = getattr(import_module(module_name), function_name)
+    output = tmp_path / f"{function_name}.yaml"
+    chip_rule = ChipRule(
+        chip="test",
+        csv={"header_row": 1, "data_start_row": 2},
+        columns=["FRAME_ID"],
+    )
+
+    generator(chip_rule, output, None)
+
+    text = output.read_text(encoding="utf-8")
+    assert "column_direction" in text
+    assert "increasing" in text
+    assert "decreasing" in text
 
 
 def test_convert_split_without_split_config_returns_single_chunk():

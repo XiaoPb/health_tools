@@ -313,6 +313,9 @@ def _generate_convert_template(chip_rule, output_path: Path, source_file: Option
         handle.write("\n# forward_fill: []  # 前向填充列\n")
         handle.write("# expand_repeat: []  # 重复扩展列\n")
         handle.write("# split:  # 先分割再转换（by_column/by_size/by_time）\n")
+        handle.write("#   by_column: frame_cnt\n")
+        handle.write("#   column_value: 0\n")
+        handle.write("#   column_direction: increasing  # increasing/decreasing，可选\n")
         handle.write("# classify:  # 转换后分类（完整 classify 规则参数）\n")
 
 

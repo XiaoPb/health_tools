@@ -17,6 +17,7 @@ ghealth_tool split -i <input> -o <output_dir> [options]
 | `-c/--chip` | 芯片类型 |
 | `--by-column` | 按列值分割（如 FRAME_ID） |
 | `--column-value` | 分割阈值（默认: 0） |
+| `--column-direction` | 可选列方向：`increasing` 或 `decreasing`；出现反向变化时开始新段 |
 | `--by-size` | 按行数分割 |
 | `--by-time` | 按时间分割（秒） |
 | `--time-column` | 时间列名 |
@@ -27,7 +28,7 @@ ghealth_tool split -i <input> -o <output_dir> [options]
 
 | 模式 | 说明 |
 |------|------|
-| `--by-column` | 当指定列值变化时分割（如 FRAME_ID 归零） |
+| `--by-column` | 当列值等于 `--column-value`，或配置方向后出现反向变化时分割 |
 | `--by-size` | 每 N 行分割为一个文件 |
 | `--by-time` | 按时间列每 N 秒分割 |
 
@@ -43,6 +44,14 @@ ghealth_tool split -i <input> -o <output_dir> [options]
 ```bash
 # 按 FRAME_ID 分割
 ghealth_tool split -i data.csv -o ./split/ --chip gh3036 --by-column FRAME_ID -v
+
+# frame_cnt 预期递增：值为 0 或从 500 回跳到 10 时开始新段
+ghealth_tool split -i data.csv -o ./split/ \
+  --by-column frame_cnt --column-value 0 --column-direction increasing
+
+# frame_cnt 预期递减：值为 0 或当前值大于前值时开始新段
+ghealth_tool split -i data.csv -o ./split/ \
+  --by-column frame_cnt --column-value 0 --column-direction decreasing
 
 # 按行数分割
 ghealth_tool split -i data.csv -o ./split/ --by-size 1000 -v
