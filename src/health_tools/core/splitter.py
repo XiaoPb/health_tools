@@ -23,14 +23,16 @@ def split_by_column_value(
     df: pd.DataFrame,
     column: Union[str, int],
     value: Union[int, float] = 0,
+    column_direction: Optional[str] = None,
 ) -> List[pd.DataFrame]:
     """
-    按指定列值分割数据（当列值等于指定值时开始新段）
+    按指定列值和可选的预期变化方向分割数据。
 
     Args:
         df: DataFrame
         column: 列名或列索引
         value: 分割值
+        column_direction: 列预期方向，反向变化时开始新段
 
     Returns:
         分割后的DataFrame列表
@@ -40,7 +42,26 @@ def split_by_column_value(
     else:
         col_data = df[column]
 
-    positional_indices = np.flatnonzero(col_data.to_numpy() == value).tolist()
+    if column_direction not in (None, "increasing", "decreasing"):
+        raise ValueError(
+            "column_direction 必须是 increasing、decreasing 或 None: "
+            f"{column_direction}"
+        )
+
+    value_matches = col_data.eq(value).fillna(False).to_numpy(dtype=bool)
+    positional_indices = set(np.flatnonzero(value_matches).tolist())
+
+    if column_direction:
+        numeric_data = pd.to_numeric(col_data, errors="coerce")
+        differences = numeric_data.diff()
+        if column_direction == "increasing":
+            direction_matches = differences.lt(0)
+        else:
+            direction_matches = differences.gt(0)
+        direction_mask = direction_matches.fillna(False).to_numpy(dtype=bool)
+        positional_indices.update(np.flatnonzero(direction_mask).tolist())
+
+    positional_indices = sorted(positional_indices)
 
     if not positional_indices:
         return [df]

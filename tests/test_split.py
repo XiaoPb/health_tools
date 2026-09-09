@@ -2,7 +2,66 @@
 
 from pathlib import Path
 
-from health_tools.core.splitter import DataSplitter
+import pandas as pd
+import pytest
+
+from health_tools.core.splitter import DataSplitter, split_by_column_value
+
+
+def test_split_by_column_combines_value_and_increasing_direction():
+    frame = pd.DataFrame({"frame_cnt": [0, 1, 2, 500, 10, 11, 0, 1]})
+
+    chunks = split_by_column_value(
+        frame,
+        "frame_cnt",
+        value=0,
+        column_direction="increasing",
+    )
+
+    assert [chunk["frame_cnt"].tolist() for chunk in chunks] == [
+        [0, 1, 2, 500],
+        [10, 11],
+        [0, 1],
+    ]
+
+
+def test_split_by_column_detects_decreasing_direction_reset():
+    frame = pd.DataFrame({"frame_cnt": [500, 499, 10, 500, 499]})
+
+    chunks = split_by_column_value(
+        frame,
+        "frame_cnt",
+        value=-1,
+        column_direction="decreasing",
+    )
+
+    assert [chunk["frame_cnt"].tolist() for chunk in chunks] == [
+        [500, 499, 10],
+        [500, 499],
+    ]
+
+
+def test_split_by_column_ignores_equal_and_non_numeric_direction_pairs():
+    frame = pd.DataFrame({"frame_cnt": [0, 1, 1, "bad", 2, 2, 1]})
+
+    chunks = split_by_column_value(
+        frame,
+        "frame_cnt",
+        value=-1,
+        column_direction="increasing",
+    )
+
+    assert [chunk["frame_cnt"].tolist() for chunk in chunks] == [
+        [0, 1, 1, "bad", 2, 2],
+        [1],
+    ]
+
+
+def test_split_by_column_rejects_unknown_direction():
+    frame = pd.DataFrame({"frame_cnt": [0, 1]})
+
+    with pytest.raises(ValueError, match="column_direction"):
+        split_by_column_value(frame, "frame_cnt", column_direction="ascending")
 
 
 def test_split_file_result_skips_missing_split_column(tmp_path: Path):
