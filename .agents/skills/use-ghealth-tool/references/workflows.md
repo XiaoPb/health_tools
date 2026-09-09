@@ -31,17 +31,18 @@ ghealth_tool check -i converted.csv -c gh3036
 
 ```bash
 ghealth_tool validate custom_rules/check/custom.yaml
-ghealth_tool check -i data/ -r custom_rules/check/custom.yaml -o data/check_report.csv
-ghealth_tool check -i data/ --sort --sort-output sorted/
+ghealth_tool check -i data/ -r custom_rules/check/custom.yaml -o reports/check_report.xlsx
+ghealth_tool check -i data/ --sort --report reports/check_report.xlsx --sort-output sorted/
 ```
 
 先用 `validate` 检查 check YAML，再执行 `check -r`。确认规则中的 `chip`、时间戳列以及
 `accuracy.ref_column`、`accuracy.online_column`、`accuracy.comp_column` 与真实 CSV 表头一致；
 显式 `-c/--chip` 覆盖规则芯片。准确度统计按共同有效边界计算，Comp 列全为 0 时跳过
 Comp vs Ref，不把它计作低准确度。
-先完成上一条 check 命令生成 `data/check_report.csv`，再执行第二条命令；`--sort` 只读取既有报告，
-不会在同一次调用中重新检查。也可用 `--report` 显式覆盖报告路径。执行前确认报告路径和
-`文件相对路径` 列指向正确数据。
+先完成上一条 check 命令生成 `reports/check_report.xlsx`，再执行第二条命令；`--sort` 只读取既有
+`.csv` 或 `.xlsx` 报告并移动源文件，不会在同一次调用中重新检查。分拣时 `-i/--input` 是源 CSV
+根目录，报告中的 `文件相对路径` 以它为根；省略 `-i` 时使用报告所在目录。报告放在数据根目录外时
+必须显式指定 `-i`。分拣会移动源文件且不会覆盖目标，执行前确认报告路径和相对路径指向正确数据。
 
 启用准确度与标定示例（策略写在 check YAML，不写成 CLI 选项）：
 
