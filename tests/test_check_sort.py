@@ -837,6 +837,58 @@ def test_check_cli_uses_input_as_sort_source_root(tmp_path, monkeypatch):
     assert Path("sorted/normal/中文样本.csv").read_text(encoding="utf-8") == "中文数据"
 
 
+def test_check_cli_without_input_uses_explicit_report_parent_as_source_root(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    reports = Path("reports")
+    reports.mkdir()
+    source = reports / "sample.csv"
+    source.write_text("data", encoding="utf-8")
+    report = reports / "check_report.csv"
+    _write_report(
+        report,
+        [
+            ["文件名", "总异常(结果)", "文件相对路径"],
+            ["sample.csv", "PASS", "sample.csv"],
+        ],
+    )
+
+    result = CliRunner().invoke(
+        __import__("health_tools.commands.check", fromlist=["check_cmd"]).check_cmd,
+        ["--sort", "--report", str(report), "--sort-output", "sorted"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert not source.exists()
+    assert Path("sorted/normal/sample.csv").read_text(encoding="utf-8") == "data"
+
+
+def test_check_cli_does_not_auto_discover_xlsx_when_report_is_omitted(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    source_root = Path("data")
+    source_root.mkdir()
+    source = source_root / "sample.csv"
+    source.write_text("data", encoding="utf-8")
+    _write_xlsx_report(
+        source_root / "check_report.xlsx",
+        [
+            ["文件名", "总异常(结果)", "文件相对路径"],
+            ["sample.csv", "PASS", "sample.csv"],
+        ],
+    )
+
+    result = CliRunner().invoke(
+        __import__("health_tools.commands.check", fromlist=["check_cmd"]).check_cmd,
+        ["-i", str(source_root), "--sort", "--sort-output", "sorted"],
+    )
+
+    assert result.exit_code == 1
+    output = result.output.replace("\\", "/")
+    assert "检查报告不存在" in output
+    assert "data/check_report.csv" in output
+    assert source.read_text(encoding="utf-8") == "data"
+    assert not Path("sorted").exists()
+
+
 def test_check_cli_prioritizes_missing_input_error_when_report_is_inferred(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     missing_input = Path("missing-data")
