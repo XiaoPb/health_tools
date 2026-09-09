@@ -123,7 +123,7 @@ mark 引用的指标必须由 `accuracy.methods` 或非空 `accuracy.thresholds`
 `comparison/metric/min/min_gap` 格式不兼容，校验时会直接报错。多条 mark 按 YAML 顺序匹配，
 第一条命中项决定主要异常说明和分拣目录。
 
-启用准确度时，`check_report.csv` 的列顺序固定为：文件名、芯片、总异常结果、场景分类、姓名、手别、主要异常项；随后为每个
+启用准确度时，`check_report.csv` 的列顺序固定为：文件名、芯片、`总异常(结果)`、场景分类、姓名、手别、主要异常项；随后为每个
 `checks` 检查项的“状态/摘要”列，以及 ACC 证据列（启用 ACC 时）；最后部分的核心列顺序为：
 
 ```text
