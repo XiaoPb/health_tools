@@ -5,12 +5,14 @@ from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
+from openpyxl import Workbook
 
 from health_tools.api.check_operation import (
     _discover_check_inputs,
     _is_check_report_csv,
     _sort_report,
 )
+from health_tools.api.errors import RequestValidationError
 from health_tools.commands.check import _sort_report_files
 
 
@@ -23,6 +25,18 @@ def _write_report(path: Path, rows: list[list[str]]) -> None:
 def _read_csv(path: Path) -> list[list[str]]:
     with open(path, newline="", encoding="utf-8-sig") as f:
         return list(csv.reader(f))
+
+
+def _write_xlsx_report(path: Path, rows: list[list[object]], *, sheet_name: str = "总表") -> None:
+    workbook = Workbook()
+    try:
+        worksheet = workbook.active
+        worksheet.title = sheet_name
+        for row in rows:
+            worksheet.append(row)
+        workbook.save(path)
+    finally:
+        workbook.close()
 
 
 def test_check_report_header_detection_ignores_file_name(tmp_path):
@@ -612,13 +626,151 @@ def test_check_help_center_ratio_default_is_five_percent():
     assert "ACC单轴异常也计入结果" in result.output
 
 
-def test_sort_rejects_xlsx_report_with_actionable_message(tmp_path):
-    from health_tools.api.errors import RequestValidationError
+def test_sort_accepts_uppercase_xlsx_report_and_reuses_classification(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "ok.csv").write_text("ok", encoding="utf-8")
+    (source / "bad.csv").write_text("bad", encoding="utf-8")
+    report = source / "check_report.XLSX"
+    _write_xlsx_report(
+        report,
+        [
+            [
+                "文件名",
+                "总异常(结果)",
+                "帧完整性(结果)",
+                "帧完整性(说明)",
+                "场景分类",
+                "文件相对路径",
+            ],
+            ["ok.csv", "PASS", None, None, None, "ok.csv"],
+            ["bad.csv", "FAIL", "FAIL", "丢帧", "scene", "bad.csv"],
+        ],
+    )
 
+    output = tmp_path / "sorted"
+    stats = _sort_report(report, output)
+
+    assert stats == {"normal": 1, "frame": 1, "skipped": 0}
+    assert (output / "normal" / "ok.csv").read_text(encoding="utf-8") == "ok"
+    assert (output / "abnormal" / "frame" / "bad.csv").read_text(encoding="utf-8") == "bad"
+    assert _read_csv(output / "normal_files.csv")[1][6] == "default"
+
+
+def test_sort_xlsx_strips_surrounding_whitespace_from_headers_and_text_cells(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "sample.csv").write_text("data", encoding="utf-8")
+    report = source / "check_report.xlsx"
+    _write_xlsx_report(
+        report,
+        [
+            [
+                " 文件名 ",
+                " 总异常(结果) ",
+                " 帧完整性(结果) ",
+                " 帧完整性(说明) ",
+                " 场景分类 ",
+                " 文件相对路径 ",
+            ],
+            [
+                " sample.csv ",
+                " FAIL ",
+                " FAIL ",
+                " 首帧 丢失 ",
+                " indoor scene ",
+                " sample.csv ",
+            ],
+        ],
+    )
+
+    output = tmp_path / "sorted"
+    stats = _sort_report(report, output)
+
+    assert stats == {"frame": 1, "skipped": 0}
+    assert (output / "abnormal" / "frame" / "sample.csv").exists()
+    assert _read_csv(output / "abnormal_files.csv")[1][6] == "indoor scene"
+
+
+def test_sort_xlsx_uses_explicit_source_root(tmp_path):
+    source_root = tmp_path / "input"
+    source_root.mkdir()
+    (source_root / "ok.csv").write_text("ok", encoding="utf-8")
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    report = reports / "check_report.xlsx"
+    _write_xlsx_report(
+        report,
+        [
+            ["文件名", "总异常(结果)", "文件相对路径"],
+            ["ok.csv", "PASS", "ok.csv"],
+        ],
+    )
+
+    output = tmp_path / "sorted"
+    stats = _sort_report(report, output, source_root=source_root)
+
+    assert stats == {"normal": 1, "skipped": 0}
+    assert (output / "normal" / "ok.csv").read_text(encoding="utf-8") == "ok"
+
+
+def test_sort_rejects_corrupt_xlsx_report_with_actionable_message(tmp_path):
     report = tmp_path / "check_report.xlsx"
-    report.write_bytes(b"not a csv")
-    with pytest.raises(RequestValidationError, match="分拣需要 CSV 检查报告"):
+    report.write_bytes(b"not an xlsx workbook")
+
+    with pytest.raises(RequestValidationError, match="XLSX 检查报告损坏或无法读取"):
         _sort_report(report, tmp_path / "sorted")
+
+
+def test_sort_rejects_xlsx_without_total_sheet(tmp_path):
+    report = tmp_path / "check_report.xlsx"
+    _write_xlsx_report(report, [["文件名"]], sheet_name="总表 ")
+
+    with pytest.raises(RequestValidationError, match="缺少.*总表.*工作表"):
+        _sort_report(report, tmp_path / "sorted")
+
+
+def test_sort_rejects_xlsx_without_header(tmp_path):
+    report = tmp_path / "check_report.xlsx"
+    _write_xlsx_report(report, [])
+
+    with pytest.raises(RequestValidationError, match="缺少表头"):
+        _sort_report(report, tmp_path / "sorted")
+
+
+def test_sort_rejects_xlsx_without_data_rows(tmp_path):
+    report = tmp_path / "check_report.xlsx"
+    _write_xlsx_report(report, [["文件名", "总异常(结果)", "文件相对路径"]])
+
+    with pytest.raises(RequestValidationError, match="没有数据行"):
+        _sort_report(report, tmp_path / "sorted")
+
+
+def test_sort_ignores_entirely_blank_xlsx_rows_when_checking_for_data(tmp_path):
+    report = tmp_path / "check_report.xlsx"
+    _write_xlsx_report(
+        report,
+        [
+            ["文件名", "总异常(结果)", "文件相对路径"],
+            [None, None, None],
+        ],
+    )
+
+    with pytest.raises(RequestValidationError, match="没有数据行"):
+        _sort_report(report, tmp_path / "sorted")
+
+
+def test_sort_rejects_xlsx_missing_required_columns(tmp_path):
+    report = tmp_path / "check_report.xlsx"
+    _write_xlsx_report(report, [["文件名", "场景分类"], ["ok.csv", "default"]])
+
+    with pytest.raises(RequestValidationError) as exc_info:
+        _sort_report(report, tmp_path / "sorted")
+
+    message = str(exc_info.value)
+    assert "检查报告缺少必要列" in message
+    assert "总异常(结果)" in message
+    assert "文件相对路径" in message
 
 
 def test_sort_accepts_uppercase_csv_suffix(tmp_path):
@@ -647,10 +799,12 @@ def test_sort_accepts_uppercase_csv_suffix(tmp_path):
     ) == "bad"
 
 
-def test_sort_rejects_xls_report_with_actionable_message(tmp_path):
-    from health_tools.api.errors import RequestValidationError
+@pytest.mark.parametrize("suffix", [".xls", ".json"])
+def test_sort_rejects_unsupported_report_suffix(tmp_path, suffix):
+    report = tmp_path / f"check_report{suffix}"
+    report.write_bytes(b"unsupported")
 
-    report = tmp_path / "check_report.xls"
-    report.write_bytes(b"not a csv")
-    with pytest.raises(RequestValidationError, match="分拣需要 CSV 检查报告"):
+    with pytest.raises(RequestValidationError, match=r"仅支持 \.csv 和 \.xlsx") as exc_info:
         _sort_report(report, tmp_path / "sorted")
+
+    assert suffix in str(exc_info.value)
