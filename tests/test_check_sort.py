@@ -7,6 +7,7 @@ import pytest
 from click.testing import CliRunner
 from openpyxl import Workbook
 
+from health_tools.api import CheckRequest, run_check
 from health_tools.api.check_operation import (
     _discover_check_inputs,
     _is_check_report_csv,
@@ -712,6 +713,128 @@ def test_sort_xlsx_uses_explicit_source_root(tmp_path):
 
     assert stats == {"normal": 1, "skipped": 0}
     assert (output / "normal" / "ok.csv").read_text(encoding="utf-8") == "ok"
+
+
+def test_run_check_uses_input_directory_as_source_root_for_xlsx_report(tmp_path):
+    source_root = tmp_path / "data"
+    source = source_root / "静息" / "中文样本.csv"
+    source.parent.mkdir(parents=True)
+    source.write_text("中文数据", encoding="utf-8")
+    report_dir = tmp_path / "reports"
+    report_dir.mkdir()
+    report = report_dir / "check_report.xlsx"
+    _write_xlsx_report(
+        report,
+        [
+            ["文件名", "总异常(结果)", "文件相对路径"],
+            ["中文样本.csv", "PASS", "静息/中文样本.csv"],
+        ],
+    )
+    output = tmp_path / "sorted"
+
+    result = run_check(
+        CheckRequest(
+            input_path=source_root,
+            sort_report=True,
+            report_path=report,
+            sort_output=output,
+        )
+    )
+
+    assert result.sort_counts == {"normal": 1, "skipped": 0}
+    assert not source.exists()
+    assert (output / "normal" / "静息" / "中文样本.csv").read_text(encoding="utf-8") == "中文数据"
+
+
+def test_run_check_rejects_file_input_in_sort_mode(tmp_path):
+    input_file = tmp_path / "source.csv"
+    input_file.write_text("data", encoding="utf-8")
+    report = tmp_path / "check_report.xlsx"
+    _write_xlsx_report(
+        report,
+        [
+            ["文件名", "总异常(结果)", "文件相对路径"],
+            ["missing.csv", "PASS", "missing.csv"],
+        ],
+    )
+
+    with pytest.raises(RequestValidationError, match="分拣输入必须是目录"):
+        run_check(
+            CheckRequest(
+                input_path=input_file,
+                sort_report=True,
+                report_path=report,
+                sort_output=tmp_path / "sorted",
+            )
+        )
+
+
+def test_run_check_rejects_missing_input_in_sort_mode_with_path_error(tmp_path):
+    missing_input = tmp_path / "missing-data"
+    report = tmp_path / "check_report.xlsx"
+    _write_xlsx_report(
+        report,
+        [
+            ["文件名", "总异常(结果)", "文件相对路径"],
+            ["missing.csv", "PASS", "missing.csv"],
+        ],
+    )
+
+    with pytest.raises(RequestValidationError) as exc_info:
+        run_check(
+            CheckRequest(
+                input_path=missing_input,
+                sort_report=True,
+                report_path=report,
+                sort_output=tmp_path / "sorted",
+            )
+        )
+
+    message = str(exc_info.value)
+    assert "输入路径不存在" in message
+    assert str(missing_input) in message
+
+
+def test_check_help_describes_sort_source_root_and_report_formats():
+    result = CliRunner().invoke(
+        __import__("health_tools.commands.check", fromlist=["check_cmd"]).check_cmd,
+        ["--help"],
+    )
+
+    assert result.exit_code == 0
+    help_text = " ".join(result.output.split())
+    assert "输入CSV文件或目录；分拣模式下为源CSV根目录" in help_text
+    assert "分拣使用的检查报告路径，支持 .csv 和 .xlsx" in help_text
+
+
+def test_check_cli_uses_input_as_sort_source_root(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    source_root = Path("data")
+    source_root.mkdir()
+    (source_root / "中文样本.csv").write_text("中文数据", encoding="utf-8")
+    _write_xlsx_report(
+        Path("check_report.xlsx"),
+        [
+            ["文件名", "总异常(结果)", "文件相对路径"],
+            ["中文样本.csv", "PASS", "中文样本.csv"],
+        ],
+    )
+
+    result = CliRunner().invoke(
+        __import__("health_tools.commands.check", fromlist=["check_cmd"]).check_cmd,
+        [
+            "-i",
+            "data",
+            "--sort",
+            "--report",
+            "check_report.xlsx",
+            "--sort-output",
+            "sorted",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert Path("sorted/normal/中文样本.csv").read_text(encoding="utf-8") == "中文数据"
 
 
 @pytest.mark.skipif(Path(r"\outside").root != "\\", reason="仅适用于 Windows 路径语义")
