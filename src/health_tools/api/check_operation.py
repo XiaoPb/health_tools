@@ -1133,12 +1133,12 @@ def run_check(request: CheckRequest, *, context: Optional[ExecutionContext] = No
         if request.sort_output is None:
             raise RequestValidationError("分拣模式需要 sort_output")
         sort_report_path = request.report_path or Path.cwd() / "check_report.csv"
-        _require_path(sort_report_path, "检查报告")
         source_root = sort_report_path.parent
         if request.input_path is not None:
             source_root = _require_path(request.input_path)
             if not source_root.is_dir():
                 raise RequestValidationError(f"分拣输入必须是目录: {source_root}")
+        _require_path(sort_report_path, "检查报告")
         ctx.check_cancelled("sort")
         ctx.emit(ProgressEvent("check", "sort", 0, 1, "分拣文件", str(sort_report_path)))
         counts = _sort_report(

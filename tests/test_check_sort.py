@@ -837,6 +837,37 @@ def test_check_cli_uses_input_as_sort_source_root(tmp_path, monkeypatch):
     assert Path("sorted/normal/中文样本.csv").read_text(encoding="utf-8") == "中文数据"
 
 
+def test_check_cli_prioritizes_missing_input_error_when_report_is_inferred(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    missing_input = Path("missing-data")
+
+    result = CliRunner().invoke(
+        __import__("health_tools.commands.check", fromlist=["check_cmd"]).check_cmd,
+        ["-i", str(missing_input), "--sort", "--sort-output", "sorted"],
+    )
+
+    assert result.exit_code == 1
+    assert "输入路径不存在" in result.output
+    assert str(missing_input) in result.output
+    assert "检查报告不存在" not in result.output
+
+
+def test_check_cli_prioritizes_file_input_error_when_report_is_inferred(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    input_file = Path("source.csv")
+    input_file.write_text("data", encoding="utf-8")
+
+    result = CliRunner().invoke(
+        __import__("health_tools.commands.check", fromlist=["check_cmd"]).check_cmd,
+        ["-i", str(input_file), "--sort", "--sort-output", "sorted"],
+    )
+
+    assert result.exit_code == 1
+    assert "分拣输入必须是目录" in result.output
+    assert str(input_file) in result.output
+    assert "检查报告不存在" not in result.output
+
+
 @pytest.mark.skipif(Path(r"\outside").root != "\\", reason="仅适用于 Windows 路径语义")
 def test_sort_rejects_windows_rooted_relative_path_without_touching_outside_file(tmp_path):
     source_root = tmp_path / "source"
