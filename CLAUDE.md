@@ -26,7 +26,7 @@ python -c "import health_tools; print(health_tools.__file__)"
 
 ```bash
 git add <明确的文件列表>
-git commit -m "docs: description" -m "Co-Authored-By: Claude Opus 4.6 <noreply@anthropic.com>"
+git commit -m "docs: description"
 ```
 
 提交类型使用 `feat:`、`fix:`、`refactor:`、`docs:`、`test:`、`chore:`。不要使用

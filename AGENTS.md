@@ -51,7 +51,7 @@ Remove-Item Env:PYTEST_DISABLE_PLUGIN_AUTOLOAD
 
 ```bash
 git add <明确的文件列表>
-git commit -m "docs: description" -m "Co-Authored-By: Codex Opus 4.6 <noreply@anthropic.com>"
+git commit -m "docs: description"
 ```
 
 提交类型：`feat:` 新功能、`fix:` 修复、`refactor:` 重构、`docs:` 文档、`test:` 测试、
