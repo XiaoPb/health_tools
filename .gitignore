@@ -87,5 +87,6 @@ docs/superpowers
 memory/
 AGENTS.md
 .agents/skills
+.agents/skill
 .worktrees/
 .codegraph/
