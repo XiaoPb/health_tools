@@ -77,6 +77,8 @@ issue_priority: [accuracy, frame_warning]
 `说明信息`。分类表顺序沿用 `issue_priority`，准确度 category 沿用 `accuracy.marks`
 声明顺序。所有单元格水平居中、垂直居中并启用换行；数据区套用蓝色表格样式
 （TableStyleMedium2，自带筛选按钮）；列宽按内容自适应（东亚宽字符按 2 列计）。
+准确度和占比列写入 Excel 数值并应用 `0.00%` 数字格式，可直接参与公式、排序和筛选，
+不会保存为带 `%` 的文本；CSV 报告仍保留原有百分比文本格式。
 
 ### 性能基准
 

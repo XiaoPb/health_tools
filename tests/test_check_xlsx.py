@@ -301,6 +301,61 @@ def test_write_check_workbook_applies_numeric_formats(tmp_path):
     assert summary["H2"].value == "帧不完整"
 
 
+def test_write_check_workbook_stores_percentage_columns_as_numeric_cells(tmp_path):
+    rows = [
+        {
+            "文件名": "a.csv",
+            "帧完整性(结果)": "FAIL",
+            "Online ±5BPM准确度": "87.50%",
+            "场景分类": "rest",
+            "姓名": "alice",
+        }
+    ]
+    compact_rows = [
+        {
+            "文件名": "a.csv",
+            "检查项": "数据范围",
+            "状态": "FAIL",
+            "异常占比": "16.00%",
+            "偏低占比": "4.25%",
+            "说明": "阈值为 10%",
+        }
+    ]
+    output = tmp_path / "percentages.xlsx"
+
+    write_check_workbook(
+        output,
+        rows,
+        compact_rows,
+        issue_priority=("frame_fail",),
+        accuracy_categories=(),
+        category_descriptions={"frame": ("帧完整性(结果)=FAIL", "帧不完整")},
+    )
+
+    book = load_workbook(output)
+    for sheet_name in ("总表", "frame"):
+        sheet = book[sheet_name]
+        headers = [cell.value for cell in sheet[1]]
+        cell = sheet.cell(row=2, column=headers.index("Online ±5BPM准确度") + 1)
+        assert cell.data_type == "n"
+        assert cell.value == pytest.approx(0.875)
+        assert cell.number_format == "0.00%"
+
+    compact = book["精简总表"]
+    compact_headers = [cell.value for cell in compact[1]]
+    abnormal = compact.cell(row=2, column=compact_headers.index("异常占比") + 1)
+    low = compact.cell(row=2, column=compact_headers.index("偏低占比") + 1)
+    description = compact.cell(row=2, column=compact_headers.index("说明") + 1)
+    assert abnormal.data_type == "n"
+    assert abnormal.value == pytest.approx(0.16)
+    assert abnormal.number_format == "0.00%"
+    assert low.data_type == "n"
+    assert low.value == pytest.approx(0.0425)
+    assert low.number_format == "0.00%"
+    assert description.value == "阈值为 10%"
+    assert description.data_type == "s"
+
+
 def test_write_check_workbook_sets_freeze_panes_and_table_style(tmp_path):
     rows = [{"文件名": "a.csv", "帧完整性(结果)": "FAIL"}]
     output = tmp_path / "frozen.xlsx"

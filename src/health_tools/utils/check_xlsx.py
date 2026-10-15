@@ -56,6 +56,19 @@ _CATEGORY_SUMMARY_COLUMNS: Tuple[str, ...] = (
     "说明信息",
 )
 
+_COMPACT_PERCENT_COLUMNS = frozenset(
+    {
+        "异常占比",
+        "偏低占比",
+        "偏高占比",
+        "近0占比",
+        "近满量程占比",
+        "AGC变化占比",
+        "金标非零占比",
+    }
+)
+_PERCENT_NUMBER_FORMAT = "0.00%"
+
 # Excel 工作表名最大长度与保留名（Excel 不允许名为 History 的工作表）。
 _SHEET_TITLE_MAX_LENGTH = 31
 _SHEET_TITLE_FALLBACK = "sheet"
@@ -236,6 +249,47 @@ def _display_width(text: str) -> int:
     return sum(2 if unicodedata.east_asian_width(ch) in {"F", "W"} else 1 for ch in text)
 
 
+def _xlsx_percent_value(value: object) -> object:
+    """把百分比展示串转换为 Excel 使用的比例数值。"""
+    if not isinstance(value, str):
+        return value
+    text = value.strip()
+    if not text.endswith("%"):
+        return value
+    try:
+        return float(text[:-1]) / 100.0
+    except ValueError:
+        return value
+
+
+def _xlsx_rows(
+    rows: Sequence[Mapping[str, object]],
+    columns: Sequence[str],
+    percent_columns: Set[str],
+) -> List[List[object]]:
+    """按列顺序构建 XLSX 行，并把指定百分比列转换为数值。"""
+    return [
+        [
+            (
+                _xlsx_percent_value(row.get(column, ""))
+                if column in percent_columns
+                else row.get(column, "")
+            )
+            for column in columns
+        ]
+        for row in rows
+    ]
+
+
+def _number_formats(columns: Sequence[str], percent_columns: Set[str]) -> Dict[int, str]:
+    """返回百分比列对应的 Excel 数字格式。"""
+    return {
+        index: _PERCENT_NUMBER_FORMAT
+        for index, column in enumerate(columns, start=1)
+        if column in percent_columns
+    }
+
+
 def _write_data_sheet(
     wb: Workbook,
     title: str,
@@ -318,6 +372,7 @@ def write_check_workbook(
     output.parent.mkdir(parents=True, exist_ok=True)
     category_descriptions = category_descriptions or {}
     total_columns = _column_union(rows)
+    total_percent_columns = {column for column in total_columns if column.endswith("准确度")}
     # 单趟分类：每行只计算一次 _row_category，写入其唯一所属分类桶；同趟收集
     # 实际出现的分类集合，供分类顺序展开过滤使用（总体 O(rows × priority)）。
     rows_by_category: Dict[str, List[Mapping[str, object]]] = {}
@@ -340,7 +395,8 @@ def write_check_workbook(
         wb,
         "总表",
         total_columns,
-        [[row.get(column, "") for column in total_columns] for row in rows],
+        _xlsx_rows(rows, total_columns, total_percent_columns),
+        number_formats=_number_formats(total_columns, total_percent_columns),
         table_index=table_index,
     )
     table_index += 1
@@ -386,10 +442,8 @@ def write_check_workbook(
             wb,
             title,
             total_columns,
-            [
-                [row.get(column, "") for column in total_columns]
-                for row in rows_by_category[category]
-            ],
+            _xlsx_rows(rows_by_category[category], total_columns, total_percent_columns),
+            number_formats=_number_formats(total_columns, total_percent_columns),
             table_index=table_index,
         )
         table_index += 1
@@ -400,7 +454,8 @@ def write_check_workbook(
         wb,
         "精简总表",
         compact_columns,
-        [[row.get(column, "") for column in compact_columns] for row in compact_rows],
+        _xlsx_rows(compact_rows, compact_columns, set(_COMPACT_PERCENT_COLUMNS)),
+        number_formats=_number_formats(compact_columns, set(_COMPACT_PERCENT_COLUMNS)),
         table_index=table_index,
     )
 
