@@ -42,8 +42,9 @@ inputs:
   # polar:
   #   path_regex: 'polar/(?P<pid>[^/]+)\.log'
   #   format: log
-  #   regex: 'RR=(?P<rr>\d+(?:\.\d+)?)'
-  #   columns: [rr]
+  #   parse:
+  #     regex: 'RR=(?P<rr>\d+(?:\.\d+)?)'
+  #     columns: [rr]
   #   rri_column: rr
 
 alignment:

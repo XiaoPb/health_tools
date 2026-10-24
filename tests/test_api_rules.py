@@ -710,3 +710,24 @@ def test_validate_hrv_analysis_rule_requires_chip_model():
     ]
     errors = RuleValidator.validate(rule, rule_type="analysis")
     assert any("chip 是 chip 格式的必填项" in error for error in errors)
+
+
+def test_validate_hrv_log_accepts_inline_parse_block():
+    rule = _hrv_rule()
+    polar = rule["inputs"]["polar"][0]
+    polar.pop("regex")
+    polar.pop("columns")
+    polar["parse"] = {"regex": r"RR=(?P<rr>\d+)", "columns": ["rr"]}
+
+    assert RuleValidator.validate(rule, rule_type="analysis") == []
+
+
+def test_validate_hrv_log_rejects_multiple_parse_modes():
+    rule = _hrv_rule()
+    rule["inputs"]["polar"][0]["parse"] = {
+        "regex": r"RR=(?P<rr>\d+)",
+        "columns": ["rr"],
+    }
+
+    errors = RuleValidator.validate(rule, rule_type="analysis")
+    assert any("必须且只能提供 parse" in error for error in errors)

@@ -85,7 +85,7 @@ inputs:
 
 - `format: csv`：`rri_name` 指定自定义 CSV 的 RRI 列；`delimiter`/`encoding`/`header_row` 可覆盖默认 CSV 布局。
 - `format: chip`：必须指定 `chip` 型号并加载 `rules/chip/<chip>.yaml`；`rri` 段提供帧流列、有效拍数列、帧号列和默认采样率。`sample_rate` 与 `frame_column` 同时存在时按发布相位过滤，避免同一 RRI 包被重复读取。
-- `format: log`：必须提供 `parse_rule` 或 `regex` + `columns`，并用 `rri_column` 指定解析结果中的 RRI 列；`contact_column`/`contact_values` 可过滤接触失败拍。
+- `format: log`：必须提供 `parse_rule`（引用已有 parse 规则）、`parse`（在 HRV 规则里直接写内联解析规则）或 `regex` + `columns`（简写）三选一，并用 `rri_column` 指定解析结果中的 RRI 列；`contact_column`/`contact_values` 可过滤接触失败拍。
 
 字段、metric 取值和完整示例见 [rules.md](rules.md#hrv-分析规则type-hrv)。`criteria` 配置每条标准的 `metric`、`op`、`threshold` 和 `pass_ratio`（0~1 或 0~100）。默认标准为 MAE<15ms 全部通过、|RMSSD差|≤6ms 通过率≥90%、≤3ms 通过率≥60%。
 

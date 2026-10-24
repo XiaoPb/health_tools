@@ -369,6 +369,22 @@ class RuleLoader:
         )
 
     @classmethod
+    def _build_inline_parse(cls, value: Any, path: str) -> Optional[ParseRule]:
+        if value is None:
+            return None
+        if not isinstance(value, dict):
+            raise ValueError(f"{path} 必须是映射")
+        regex = _required_str(value.get("regex"), f"{path}.regex")
+        columns = _str_list(value.get("columns"), f"{path}.columns")
+        if not columns:
+            raise ValueError(f"{path}.columns 必须是非空列表")
+        separator = _optional_str(value.get("separator"), f"{path}.separator") or ","
+        try:
+            return ParseRule(regex=regex, columns=columns, separator=separator)
+        except re.error as exc:
+            raise ValueError(f"{path}.regex 正则错误: {exc}") from exc
+
+    @classmethod
     def _build_hrv_source(cls, data: Dict[str, Any], path: str) -> HrvSourceRule:
         source_format = _optional_str(data.get("format"), f"{path}.format") or "csv"
         path_regex = _required_str(data.get("path_regex"), f"{path}.path_regex")
@@ -386,6 +402,7 @@ class RuleLoader:
                 ),
                 phase=_optional_int(data.get("phase"), f"{path}.phase", minimum=0),
                 parse_rule=_optional_str(data.get("parse_rule"), f"{path}.parse_rule"),
+                parse=cls._build_inline_parse(data.get("parse"), f"{path}.parse"),
                 regex=_optional_str(data.get("regex"), f"{path}.regex"),
                 columns=_str_list(data.get("columns"), f"{path}.columns"),
                 rri_column=_optional_str(data.get("rri_column"), f"{path}.rri_column"),
@@ -414,6 +431,10 @@ class RuleLoader:
             raise ValueError(f"{path}.path_regex 正则错误: {exc}") from exc
         if source.format not in {"csv", "chip", "log"}:
             raise ValueError(f"{path}.format 仅支持 csv、chip 或 log")
+        if source.format != "log" and (
+            source.parse is not None or source.parse_rule or source.regex
+        ):
+            raise ValueError(f"{path} 仅 log 格式支持 parse、parse_rule 或 regex")
         if source.format == "chip":
             if not source.chip:
                 raise ValueError(f"{path}.chip 是 chip 格式的必填项")
@@ -423,8 +444,19 @@ class RuleLoader:
             if source.phase is not None and source.sample_rate is None:
                 raise ValueError(f"{path}.phase 需要同时配置 sample_rate")
         else:
-            if not source.parse_rule and not (source.regex and source.columns):
-                raise ValueError(f"{path} 的 log 格式必须提供 parse_rule 或 regex+columns")
+            parse_modes = sum(
+                [
+                    source.parse is not None,
+                    bool(source.parse_rule),
+                    bool(source.regex),
+                ]
+            )
+            if parse_modes != 1:
+                raise ValueError(
+                    f"{path} 的 log 格式必须且只能提供 parse、parse_rule 或 regex+columns 之一"
+                )
+            if source.parse is None and not source.parse_rule and not source.columns:
+                raise ValueError(f"{path}.columns 是 regex 格式的必填项")
             if not source.rri_column:
                 raise ValueError(f"{path}.rri_column 是 log 格式的必填项")
         if source.rr_min_ms >= source.rr_max_ms:

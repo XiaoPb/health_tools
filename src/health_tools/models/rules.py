@@ -266,6 +266,7 @@ class HrvSourceRule:
     sample_rate: Optional[float] = None
     phase: Optional[int] = None
     parse_rule: Optional[str] = None
+    parse: Optional[ParseRule] = None
     regex: Optional[str] = None
     columns: List[str] = field(default_factory=list)
     rri_column: Optional[str] = None

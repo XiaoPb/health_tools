@@ -1085,7 +1085,8 @@ inputs:
 | `sample_rate` | number | 芯片发布采样率；与 `frame_column` 一起按发布相位过滤 |
 | `phase` | int | 发布相位；不填时自动推断，需要 `sample_rate` |
 | `parse_rule` | string | log 格式引用的 `rules/parse/<name>.yaml` 规则 |
-| `regex` / `columns` | string / list | log 格式的内联正则与列名；与 `parse_rule` 二选一 |
+| `parse` | object | log 格式直接写在 HRV 规则里的内联解析规则：`regex`、`columns`、可选 `separator` |
+| `regex` / `columns` | string / list | log 格式的内联正则与列名简写；与 `parse`/`parse_rule` 三选一 |
 | `rri_column` | string | log 解析结果中作为 RRI 的列名，log 格式必填 |
 | `contact_column` / `contact_values` | string / list | log 接触质量过滤；例如 Polar 的 `sc` 只保留 `1` |
 | `rr_min_ms` / `rr_max_ms` | number | RRI 有效范围，默认 300 / 2000 ms |
@@ -1094,7 +1095,24 @@ inputs:
 
 `format: chip` 使用芯片规则 `rri` 段提供的帧流布局（列、有效拍数列、帧号列、采样率）。`rules/chip/gh3036.yaml`、`gh3220.yaml` 和 `gh3036_evk.yaml` 已提供默认 `rri` 声明，可在来源中覆盖。芯片规则本身没有 `rri` 时，来源至少应提供 `rri_columns`、`frame_column` 和 `sample_rate`。
 
-`format: log` 复用工具现有的 `core.parser.LogParser`。内置 `rules/parse/polar_hr.yaml` 可直接解析 Polar `HR_*.txt` 的 `HR, RR, MS, SC` 四列；自定义日志用 `regex` + `columns` 声明捕获组。
+`format: log` 复用工具现有的 `core.parser.LogParser`，支持三种声明方式且三者互斥：
+
+1. `parse_rule` 引用已有 parse 规则；
+2. `parse` 在 HRV 规则内直接写内联解析规则；
+3. `regex` + `columns` 简写。
+
+内置 `rules/parse/polar_hr.yaml` 可直接解析 Polar `HR_*.txt` 的 `HR, RR, MS, SC` 四列。内联示例：
+
+```yaml
+polar:
+  path_regex: 'polar/(?P<pid>[^/]+)\.log'
+  format: log
+  parse:
+    regex: 'RR=(?P<rr>\d+(?:\.\d+)?)'
+    columns: [rr]
+    separator: ','
+  rri_column: rr
+```
 
 读取 CSV/芯片文件统一复用 `utils.csv_handler`，解析日志统一复用 `core.parser` 和 parse 规则；路径发现只使用 `path_regex`，不写死文件名。
 

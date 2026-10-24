@@ -1108,6 +1108,13 @@ class RuleValidator:
                 not isinstance(value, int) or isinstance(value, bool) or value < 1
             ):
                 errors.append(f"{prefix}.{key} 必须是正整数")
+        parse_block = spec.get("parse")
+        parse_rule = spec.get("parse_rule")
+        regex = spec.get("regex")
+        if source_format != "log" and (
+            parse_block is not None or parse_rule is not None or regex is not None
+        ):
+            errors.append(f"{prefix} 仅 log 格式支持 parse、parse_rule 或 regex")
         if source_format == "chip":
             if not spec.get("chip"):
                 errors.append(f"{prefix}.chip 是 chip 格式的必填项")
@@ -1115,11 +1122,25 @@ class RuleValidator:
             if not spec.get("rri_name") and not rri_columns:
                 errors.append(f"{prefix} 必须提供 rri_name 或 rri_columns")
         elif source_format == "log":
-            parse_rule = spec.get("parse_rule")
-            regex = spec.get("regex")
-            if not parse_rule and not (regex and columns):
-                errors.append(f"{prefix} 的 log 格式必须提供 parse_rule 或 regex+columns")
-            if regex is not None and not parse_rule:
+            parse_modes = sum(
+                [
+                    parse_block is not None,
+                    bool(parse_rule),
+                    bool(regex),
+                ]
+            )
+            if parse_modes != 1:
+                errors.append(
+                    f"{prefix} 的 log 格式必须且只能提供 parse、parse_rule 或 regex+columns 之一"
+                )
+            if parse_block is not None:
+                if not isinstance(parse_block, dict):
+                    errors.append(f"{prefix}.parse 必须是映射")
+                else:
+                    errors.extend(
+                        RuleValidator._validate_parse_pattern(parse_block, f"{prefix}.parse")
+                    )
+            elif regex is not None and not parse_rule:
                 errors.extend(
                     RuleValidator._validate_parse_pattern(
                         {"regex": regex, "columns": columns}, prefix

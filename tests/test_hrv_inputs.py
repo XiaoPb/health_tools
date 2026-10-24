@@ -9,6 +9,7 @@ import pytest
 
 from health_tools.core.hrv.inputs import discover_hrv_inputs, load_pair_sequences
 from health_tools.models.rules import HrvInputsRule, HrvSourceRule
+from health_tools.rules.loader import RuleLoader
 
 
 def _write_csv(path: Path, headers, rows) -> None:
@@ -64,14 +65,14 @@ def test_separate_csv_and_log_sources_are_paired_by_regex_group(tmp_path: Path):
         device=[
             HrvSourceRule(
                 format="csv",
-                path_regex=r"device/(?P<pid>[^/]+)/.*\.csv",
+                path_regex=r"device/(?P<pid>[^/]+)/.*[.]csv",
                 rri_name="RRI",
             )
         ],
         polar=[
             HrvSourceRule(
                 format="log",
-                path_regex=r"polar/(?P<pid>[^/]+)\.log",
+                path_regex=r"polar/(?P<pid>[^/]+)[.]log",
                 regex=r"RR=(?P<rr>\d+)",
                 columns=["rr"],
                 rri_column="rr",
@@ -110,7 +111,7 @@ def test_chip_source_uses_chip_model_and_sample_rate_filter(tmp_path: Path):
         device=[
             HrvSourceRule(
                 format="chip",
-                path_regex=r"device/(?P<pid>[^/]+)/.*\.csv",
+                path_regex=r"device/(?P<pid>[^/]+)/.*[.]csv",
                 chip="gh3036",
                 sample_rate=25,
                 frame_column="frame_cnt",
@@ -148,7 +149,7 @@ def test_chip_source_requires_explicit_phase_when_inference_fails(tmp_path: Path
         device=[
             HrvSourceRule(
                 format="chip",
-                path_regex=r"device/(?P<pid>[^/]+)/.*\.csv",
+                path_regex=r"device/(?P<pid>[^/]+)/.*[.]csv",
                 chip="gh3036",
                 sample_rate=25,
                 frame_column="frame_cnt",
@@ -184,7 +185,7 @@ def test_log_source_can_reuse_polar_parse_rule(tmp_path: Path):
         device=[
             HrvSourceRule(
                 format="csv",
-                path_regex=r"device/(?P<pid>[^/]+)/.*\.csv",
+                path_regex=r"device/(?P<pid>[^/]+)/.*[.]csv",
                 rri_name="RRI",
             )
         ],
@@ -216,7 +217,9 @@ def test_ambiguous_pair_matches_are_rejected(tmp_path: Path):
         mode="separate",
         pair_key="pid",
         device=[
-            HrvSourceRule(format="csv", path_regex=r"device/(?P<pid>[^/]+)/.*\.csv", rri_name="RRI")
+            HrvSourceRule(
+                format="csv", path_regex=r"device/(?P<pid>[^/]+)/.*[.]csv", rri_name="RRI"
+            )
         ],
         polar=[
             HrvSourceRule(format="csv", path_regex=r"polar/(?P<pid>[^/]+)/.*\.csv", rri_name="RR")
@@ -233,7 +236,9 @@ def test_missing_polar_side_is_rejected(tmp_path: Path):
         mode="separate",
         pair_key="pid",
         device=[
-            HrvSourceRule(format="csv", path_regex=r"device/(?P<pid>[^/]+)/.*\.csv", rri_name="RRI")
+            HrvSourceRule(
+                format="csv", path_regex=r"device/(?P<pid>[^/]+)/.*[.]csv", rri_name="RRI"
+            )
         ],
         polar=[
             HrvSourceRule(format="csv", path_regex=r"polar/(?P<pid>[^/]+)/.*\.csv", rri_name="RR")
@@ -251,7 +256,9 @@ def test_too_few_beats_are_rejected(tmp_path: Path):
         mode="separate",
         pair_key="pid",
         device=[
-            HrvSourceRule(format="csv", path_regex=r"device/(?P<pid>[^/]+)/.*\.csv", rri_name="RRI")
+            HrvSourceRule(
+                format="csv", path_regex=r"device/(?P<pid>[^/]+)/.*[.]csv", rri_name="RRI"
+            )
         ],
         polar=[
             HrvSourceRule(format="csv", path_regex=r"polar/(?P<pid>[^/]+)/.*\.csv", rri_name="RR")
@@ -261,3 +268,44 @@ def test_too_few_beats_are_rejected(tmp_path: Path):
     record = discover_hrv_inputs(tmp_path, inputs)[0]
     with pytest.raises(ValueError, match="有效 RRI 不足"):
         load_pair_sequences(record)
+
+
+def test_log_inline_parse_block_is_loaded_from_yaml(tmp_path: Path):
+    values = _rr()
+    _write_csv(tmp_path / "device" / "坐_1" / "device.csv", ["RRI"], [[v] for v in values])
+    (tmp_path / "polar").mkdir()
+    (tmp_path / "polar" / "坐_1.log").write_text(
+        "".join(f"RR={value}\n" for value in values), encoding="utf-8"
+    )
+    rule_path = tmp_path / "hrv.yaml"
+    rule_path.write_text(
+        """
+version: "1.0"
+type: hrv
+inputs:
+  mode: separate
+  pair_key: pid
+  device:
+    path_regex: 'device/(?P<pid>[^/]+)/.*[.]csv'
+    format: csv
+    rri_name: RRI
+  polar:
+    path_regex: 'polar/(?P<pid>[^/]+)[.]log'
+    format: log
+    parse:
+      regex: 'RR=(?P<rr>[0-9.]+)'
+      columns: [rr]
+    rri_column: rr
+criteria:
+  - {metric: mae, op: "<", threshold: 15, pass_ratio: 1.0}
+""",
+        encoding="utf-8",
+    )
+
+    rule = RuleLoader.load_analysis_rule(str(rule_path)).hrv
+    assert rule is not None
+    record = discover_hrv_inputs(tmp_path, rule.inputs)[0]
+    device, polar, _warnings = load_pair_sequences(record)
+
+    assert device.tolist() == values
+    assert polar.tolist() == values

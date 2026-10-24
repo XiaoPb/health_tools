@@ -460,6 +460,8 @@ def _read_log_source(path: Path, source: HrvSourceRule) -> Tuple[np.ndarray, Lis
 
 
 def _log_parse_rule(source: HrvSourceRule) -> ParseRule:
+    if source.parse is not None:
+        return source.parse
     if source.parse_rule:
         name = source.parse_rule
         if not name.endswith((".yaml", ".yml")):
@@ -467,7 +469,7 @@ def _log_parse_rule(source: HrvSourceRule) -> ParseRule:
         return RuleLoader.load_parse_rule(name)
     if source.regex and source.columns:
         return ParseRule(regex=source.regex, columns=source.columns)
-    raise ValueError("log 格式需要 parse_rule 或 regex+columns")
+    raise ValueError("log 格式需要 parse、parse_rule 或 regex+columns")
 
 
 def _filter_range(values: np.ndarray, source: HrvSourceRule, warnings: List[str]) -> np.ndarray:
