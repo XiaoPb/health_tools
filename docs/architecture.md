@@ -81,6 +81,7 @@ src/health_tools/rules/
 | `offline_parallel.py` | 一级子目录任务发现、隔离输出、并发队列、失败重试和单线程合并 |
 | `offline_input_filter.py` | 跑库前严格检查表头并隔离不合规 CSV |
 | `analysis/` | 原始/PSD 特征、原因匹配、结论和报告数据 |
+| `hrv/` | RRI 输入声明、分段对齐、伪影剔除、达标判定与 xlsx/PPT 报告 |
 | `splitter.py`, `processor.py` | 文件分割和批处理 |
 
 ### commands

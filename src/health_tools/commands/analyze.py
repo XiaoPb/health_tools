@@ -15,7 +15,13 @@ console = Console()
 @accuracy_options
 @click.option("-i", "--input", "input_path", required=True, type=click.Path(exists=True))
 @click.option("-o", "--output", "output_path", required=True, type=click.Path())
-@click.option("--type", "analysis_type", type=click.Choice(["hr", "spo2", "other"]), default="hr")
+@click.option(
+    "--type",
+    "analysis_type",
+    type=click.Choice(["hr", "spo2", "other", "hrv"]),
+    default="hr",
+    help="分析类型；hrv 使用 PPI/HRV 分段对齐规则",
+)
 @click.option("--rule", "rule_file", help="analysis 规则文件；other 类型必填")
 @click.option("--chip", "chip_name", help="芯片型号")
 @click.option("--scene", type=click.Choice(["auto", "static", "dynamic"]), default="auto")

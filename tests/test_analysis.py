@@ -2502,16 +2502,26 @@ def test_ppt_summary_table_is_compact_and_centered(tmp_path: Path):
     from pptx import Presentation
 
     deck = Presentation(str(output))
-    tables = [
-        shape.table for slide in list(deck.slides)[1:3] for shape in slide.shapes if shape.has_table
-    ]
-    assert len(tables) == 2
+    summary_slide = next(
+        slide
+        for slide in deck.slides
+        if any(
+            getattr(shape, "text", "").startswith("结果简表与达标状态") for shape in slide.shapes
+        )
+    )
+    tables = [shape.table for shape in summary_slide.shapes if shape.has_table]
+    assert len(tables) == 1
     for table in tables:
         assert all(row.height <= Inches(0.5) for row in table.rows)
         for row in table.rows:
             for cell in row.cells:
                 assert cell.vertical_anchor == MSO_ANCHOR.MIDDLE
                 assert cell.text_frame.paragraphs[0].alignment == PP_ALIGN.CENTER
+    assert any(
+        getattr(shape, "text", "") == "方法与口径"
+        for slide in deck.slides
+        for shape in slide.shapes
+    )
 
 
 def test_ppt_body_uses_scene_filename_slots_and_compact_body_font(tmp_path: Path):
@@ -2539,7 +2549,7 @@ def test_ppt_body_uses_scene_filename_slots_and_compact_body_font(tmp_path: Path
     detail_slide = next(
         slide
         for slide in deck.slides
-        if any("测试文件.csv" in getattr(shape, "text", "") for shape in slide.shapes)
+        if any(getattr(shape, "text", "") == "dynamic" for shape in slide.shapes)
     )
     template = Presentation(str(files("health_tools") / "templates" / "analysis_report.pptx"))
     template_slide = template.slides[1]

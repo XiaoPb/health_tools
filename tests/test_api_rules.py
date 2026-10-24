@@ -624,3 +624,71 @@ def test_validate_convert_rule_accepts_classify_null():
         rule_type="convert",
     )
     assert errors == []
+
+
+def _hrv_rule() -> dict:
+    return {
+        "version": "1.0",
+        "type": "hrv",
+        "description": "HRV",
+        "inputs": {
+            "mode": "separate",
+            "pairs": [
+                {
+                    "name": "坐_1",
+                    "device": {
+                        "format": "log",
+                        "path": "d.log",
+                        "rri_name": "rri",
+                        "regex": r"RR=(?P<rri>\d+)",
+                    },
+                    "polar": {
+                        "format": "csv",
+                        "path": "p.csv",
+                        "rri_name": "RR",
+                    },
+                }
+            ],
+        },
+        "criteria": [
+            {"metric": "mae", "op": "<", "threshold": 15, "pass_ratio": 1.0},
+            {"metric": "abs_rmssd_diff", "op": "<=", "threshold": 6, "pass_ratio": 0.9},
+        ],
+        "alignment": {"segment_beats": 50, "clean": True, "trim": True},
+        "artifacts": {"enabled": True, "residual_ms": 40, "use_residual": True},
+        "reports": {"xlsx": True, "ppt": True, "charts": True},
+    }
+
+
+def test_validate_hrv_analysis_rule_accepts_complete_rule():
+    assert RuleValidator.validate(_hrv_rule(), rule_type="analysis") == []
+
+
+def test_validate_hrv_analysis_rule_rejects_missing_pairs():
+    rule = _hrv_rule()
+    rule["inputs"] = {"mode": "separate"}
+    errors = RuleValidator.validate(rule, rule_type="analysis")
+    assert any("inputs.pairs 必须是非空列表" in error for error in errors)
+
+
+def test_validate_hrv_analysis_rule_rejects_log_without_named_group():
+    rule = _hrv_rule()
+    rule["inputs"]["pairs"][0]["device"]["regex"] = r"RR=(\d+)"
+    errors = RuleValidator.validate(rule, rule_type="analysis")
+    assert any("缺少命名捕获组" in error for error in errors)
+
+
+def test_validate_hrv_analysis_rule_rejects_bad_metric_and_ratio():
+    rule = _hrv_rule()
+    rule["criteria"][0]["metric"] = "unknown"
+    rule["criteria"][1]["pass_ratio"] = 200
+    errors = RuleValidator.validate(rule, rule_type="analysis")
+    assert any("criteria[0].metric" in error for error in errors)
+    assert any("criteria[1].pass_ratio" in error for error in errors)
+
+
+def test_validate_hrv_analysis_rule_rejects_missing_prealigned_column():
+    rule = _hrv_rule()
+    rule["inputs"] = {"mode": "prealigned", "glob": "**/*.csv", "polar_column": "polar"}
+    errors = RuleValidator.validate(rule, rule_type="analysis")
+    assert any("inputs.device_column" in error for error in errors)

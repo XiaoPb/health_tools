@@ -15,7 +15,7 @@ src/health_tools/rules/
 ├── convert/   # standard.yaml、template.yaml
 ├── check/     # default.yaml
 ├── evaluate/  # evaluate_hr.yaml、evaluate_spo2.yaml
-└── analysis/  # analysis_hr.yaml、analysis_spo2.yaml
+└── analysis/  # analysis_hr.yaml、analysis_spo2.yaml、analysis_hrv.yaml
 ```
 
 运行 `ghealth_tool config --init` 后，可在 `~/.ghealth_tools/rules/` 中放置同样的目录。相对规则名按 **用户目录 → 内置目录** 顺序解析，用户规则可覆盖同名内置规则；绝对路径直接使用。
@@ -828,7 +828,7 @@ thresholds:
 
 ## analysis 规则
 
-路径：`rules/analysis/<name>.yaml`。分析规则声明功能类型、输入列、启用的内置检测器、阈值、采样与离线策略，以及结构化原因条件。`type=other` 时必须通过 `--rule` 指定分析规则。
+路径：`rules/analysis/<name>.yaml`。分析规则声明功能类型、输入列、启用的内置检测器、阈值、采样与离线策略，以及结构化原因条件。`type=other` 时必须通过 `--rule` 指定分析规则；`type=hrv` 使用 `inputs`/`criteria` 等专用字段，见下文 HRV 分析规则。
 
 ```yaml
 version: "1.0"
@@ -885,7 +885,7 @@ causes:
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `version` | string | 规则版本 |
-| `type` | string | `hr` / `spo2` / `other` |
+| `type` | string | `hr` / `spo2` / `other` / `hrv` |
 | `description` | string | 说明；`--strict` 要求存在 |
 | `columns` | object | 输入列映射，见下 |
 | `detectors` | list | 启用的内置检测器，见下 |
@@ -987,6 +987,160 @@ when:
 
 `thresholds` 控制诊断敏感度。完整默认值、调高/调低的影响和判断流程见 [analyze 命令](cmd_analyze.md#配置判断阈值)。修改后应使用正常与异常小样本验证，不能把阈值变化解释为算法优化。
 
+### HRV 分析规则（`type: hrv`）
+
+`type: hrv` 不执行心率/血氧诊断检测器，而是读取 Device/Polar RRI 序列，做分段对齐、不一致拍剔除和达标判定。`analyze --type hrv` 默认加载 `rules/analysis/analysis_hrv.yaml`；自定义规则用 `--rule` 指定。
+
+```yaml
+version: "1.0"
+type: hrv
+description: PPI/HRV 分段对齐与达标分析
+
+inputs:
+  mode: prealigned
+  glob: "**/*_prealigned.csv"
+  name_suffix: "_prealigned"
+  device_column: device
+  polar_column: polar_raw
+  polar_base_column: polar_base
+  use_polar_base: false
+
+alignment:
+  segment_beats: 50
+  continuity_penalty: 4.0
+  clean: true
+  trim: true
+  mae_bad_ms: 22
+  lag_range: 150
+
+artifacts:
+  enabled: true
+  residual_ms: 40
+  use_residual: true
+  use_missed: true
+  use_extra: true
+  use_ectopic: true
+
+criteria:
+  - {metric: mae, op: "<", threshold: 15, pass_ratio: 1.0, label: "MAE<15ms"}
+  - {metric: abs_rmssd_diff, op: "<=", threshold: 6, pass_ratio: 0.9}
+  - {metric: abs_rmssd_diff, op: "<=", threshold: 3, pass_ratio: 0.6}
+
+reports:
+  xlsx: true
+  ppt: true
+  charts: true
+  ppt_template: null
+```
+
+#### inputs
+
+`mode: prealigned`：每个 CSV 同时包含 Device 与 Polar 列，一条 CSV 视为一条记录。`glob` 相对 `--input` 目录匹配；`name_suffix` 从文件名去掉后作为记录名，名字前缀（`_` 之前）作为分类。
+
+| 键 | 类型 | 说明 |
+|---|---|---|
+| `mode` | string | `prealigned` 或 `separate` |
+| `glob` | string | 预对齐模式的 CSV glob，默认 `**/*_prealigned.csv` |
+| `name_suffix` | string | 预对齐文件名后缀，默认 `_prealigned` |
+| `device_column` | string | Device RRI 列名，默认 `device` |
+| `polar_column` | string | Polar RRI 列名，默认 `polar_raw` |
+| `polar_base_column` | string | 可选 Polar 基线列，默认 `polar_base` |
+| `use_polar_base` | bool | 为 true 时优先使用 `polar_base_column`，缺失则回退 |
+
+`mode: separate`：设备和 Polar 分开存放，用 `pairs` 逐条声明。每条记录必须同时提供 `device` 和 `polar`。
+
+```yaml
+inputs:
+  mode: separate
+  pairs:
+    - name: 坐_1
+      device:
+        format: chip
+        glob: "坐_1/**/*.csv"
+        sample_rate: 25
+        rri_name: rri
+        rri_columns: ["rri[0]", "rri[1]", "rri[2]", "rri[3]"]
+        valid_column: rri_valid_num
+        frame_column: frame_cnt
+      polar:
+        format: polar_txt
+        glob: "坐_1/SentFiles/HR_*.txt"
+
+    - name: 坐_2
+      device:
+        format: csv
+        path: "坐_2/device.csv"
+        rri_name: RRI
+      polar:
+        format: log
+        path: "坐_2/polar.log"
+        rri_name: rri
+        regex: 'RR=(?P<rri>\d+)'
+        rr_min_ms: 300
+        rr_max_ms: 2000
+```
+
+每个 `device`/`polar` 单侧支持以下字段：
+
+| 键 | 类型 | 说明 |
+|---|---|---|
+| `format` | string | `csv`、`chip`、`polar_txt` 或 `log` |
+| `path` | string | 相对 `--input` 的文件路径；与 `glob` 二选一 |
+| `glob` | string | 相对 `--input` 的 glob，必须恰好匹配一个文件 |
+| `rri_name` | string | CSV 列名；log 的命名捕获组；chip 的逻辑名，默认 `rri` |
+| `rri_columns` | list | chip 多列 RRI 列名；默认 `rri[0]`…`rri[3]` |
+| `valid_column` | string | chip 有效拍数列，默认 `rri_valid_num` |
+| `frame_column` | string | 帧号列，默认 `frame_cnt` |
+| `sample_rate` | number | 芯片发布采样率；设置后按发布相位过滤重复帧 |
+| `phase` | int | 发布相位；不填时从 RRI 包变化自动推断 |
+| `chip` | string | chip 布局名；不填时使用 `--chip` |
+| `regex` | string | log 格式必填，必须包含 `rri_name` 指定的命名捕获组 |
+| `rr_min_ms` / `rr_max_ms` | number | RRI 有效范围，默认 300 / 2000 ms |
+| `contact_filter` | bool | `polar_txt` 是否要求 SC=1，默认 true |
+| `delimiter` / `encoding` | string | CSV 分隔符与编码 |
+| `header_row` | int | 可选，覆盖 chip 规则或默认表头行号（1-based） |
+
+`format: chip` 使用芯片规则的 CSV 行号、分隔符和编码（未指定 `chip` 时按默认 25 Hz、首行为表头）。`sample_rate` 与 `frame_column` 同时存在时，读取器按 `frame % sample_rate` 过滤，只保留每个 RRI 包首次发布的帧，避免同一个数据被重复使用。`format: log` 每行可匹配多个 RRI；`format: polar_txt` 解析 `HR, RR, MS, SC` 四列。
+
+#### alignment / artifacts
+
+| 键 | 默认 | 说明 |
+|---|---:|---|
+| `segment_beats` | 50 | 每段拍数 |
+| `continuity_penalty` | 4.0 | 跨段 lag 连续性惩罚 λ |
+| `clean` | true | 对齐前对两侧做 interpolate 伪影清洗 |
+| `trim` | true | 裁剪首尾不可对齐段 |
+| `mae_bad_ms` | 22 | 裁剪判据：段内 MAE 超过该值 |
+| `lag_range` | 150 | 局部 lag 搜索半径（拍） |
+| `artifacts.enabled` | true | 是否剔除不一致拍 |
+| `artifacts.residual_ms` | 40 | 主判据 `|device-polar|` 阈值 |
+| `use_residual` / `use_missed` / `use_extra` / `use_ectopic` | true | 各剔除判据独立开关 |
+
+#### criteria
+
+每条标准包含 `metric`、`op`、`threshold`、`pass_ratio` 和可选 `label`：
+
+| 字段 | 说明 |
+|---|---|
+| `metric` | `mae`、`abs_rmssd_diff`、`rmssd_device`、`rmssd_polar`、`mae_before`、`abs_rmssd_diff_before`、`artifact_ratio`、`n` |
+| `op` | `<`、`<=`、`>`、`>=`、`==`、`!=` |
+| `threshold` | 阈值 |
+| `pass_ratio` | 通过率，可写 0~1 或 0~100；按“满足标准的文件数 / 总文件数”判定 |
+| `label` | 表格和 PPT 显示名；不填时按指标自动生成 |
+
+单条记录只有在全部标准都满足时标记为“达标”；整批达标要求每条标准都达到自己的 `pass_ratio`。
+
+#### reports
+
+| 键 | 默认 | 说明 |
+|---|---:|---|
+| `xlsx` | true | 生成 `hrv_result.xlsx`（简表/详细/说明） |
+| `ppt` | true | 生成 `analysis_report.pptx` |
+| `charts` | true | 生成 `figures/hrv/` 下的对齐、剔除和汇总图 |
+| `ppt_template` | null | 自定义 HRV PPT 模板；相对路径按规则文件目录解析 |
+
+HRV 输出还包括 `hrv_summary.json` 和 `hrv_summary.csv`。`--report markdown` 时只生成 Markdown，不生成 PPT。
+
 ## 验证能力与限制
 
 ```bash
@@ -1003,7 +1157,7 @@ ghealth_tool validate path/to/rules/parse/custom.yaml --strict
 | `classify` | `version`；非空 `structure`，或同时提供 `extract`/`classify` 列表，或纯 `patterns` 关键词库（非空字典，每项为非空字符串列表） | 简单结构需 `rules` |
 | `convert` | `version`；`column_mapping` 或同时提供 `source_columns`/`target_columns`（等长） | 无 |
 | `evaluate` | `type` ∈ {hr, spo2}、`ref_column`、`pred_column` | `description` |
-| `analysis` | `version`、`type` ∈ {hr, spo2, other}、`columns`、非空 `detectors`、`thresholds`（可选，为映射）、非空 `causes`（每项含 `id`/`title`/`origin`/`when`，`algorithm` 不能有 `actions`） | `description` |
+| `analysis` | `version`、`type` ∈ {hr, spo2, other, hrv}；hr/spo2/other 需要 `columns`、非空 `detectors`、`thresholds`（可选，为映射）、非空 `causes`（每项含 `id`/`title`/`origin`/`when`，`algorithm` 不能有 `actions`）；hrv 需要有效 `inputs` 和非空 `criteria` | `description` |
 
 parse 会额外校验正则可编译、捕获组数量与 `columns` 数量匹配（单捕获组多列时要求 `separator` 非空）。convert 会校验 `source_columns`/`target_columns` 等长、`extra_source` 结构与 `align.left_on`/`right_on` 配对。classify 会额外校验 `path.regex` 可编译、`filters.min_rows`/`min_size_kb` 为非负数、`rename` 为字符串。
 

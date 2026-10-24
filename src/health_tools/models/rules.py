@@ -238,6 +238,12 @@ class AnalysisRule:
     sampling: Dict[str, Any] = field(default_factory=dict)
     offline: Dict[str, Any] = field(default_factory=dict)
     description: str = ""
+    # HRV（type=hrv）专用声明段；其他分析类型保持为空。
+    inputs: Dict[str, Any] = field(default_factory=dict)
+    criteria: List[Dict[str, Any]] = field(default_factory=list)
+    alignment: Dict[str, Any] = field(default_factory=dict)
+    artifacts: Dict[str, Any] = field(default_factory=dict)
+    reports: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

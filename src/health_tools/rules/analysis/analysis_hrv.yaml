@@ -1,0 +1,85 @@
+version: "1.0"
+type: hrv
+description: PPI/HRV 设备与 Polar 分段对齐、伪影剔除与达标分析
+
+# 输入声明。默认读取一个含 device / polar_raw 列的预对齐 CSV 目录
+# （例如 坐_1_prealigned.csv），每条 CSV 视为一条记录。
+# 设备与 Polar 分离时，把 mode 改为 separate，并在 pairs 中逐条声明。
+inputs:
+  mode: prealigned
+  glob: "**/*_prealigned.csv"
+  name_suffix: "_prealigned"
+  device_column: device
+  polar_column: polar_raw
+  polar_base_column: polar_base
+  use_polar_base: false
+
+  # mode: separate 示例（设备为芯片帧流，Polar 为 HR_*.txt）：
+  # pairs:
+  #   - name: 坐_1
+  #     device:
+  #       format: chip
+  #       glob: "坐_1/**/*.csv"
+  #       sample_rate: 25
+  #       rri_name: rri
+  #       rri_columns: ["rri[0]", "rri[1]", "rri[2]", "rri[3]"]
+  #       valid_column: rri_valid_num
+  #       frame_column: frame_cnt
+  #     polar:
+  #       format: polar_txt
+  #       glob: "坐_1/SentFiles/HR_*.txt"
+  #
+  # mode: separate 示例（设备自定义 CSV，Polar 为日志正则）：
+  # pairs:
+  #   - name: 坐_2
+  #     device:
+  #       format: csv
+  #       path: "坐_2/device.csv"
+  #       rri_name: RRI
+  #     polar:
+  #       format: log
+  #       path: "polar/坐_2.log"
+  #       rri_name: rri
+  #       regex: 'RR=(?P<rri>\d+)'
+  #       rr_min_ms: 300
+  #       rr_max_ms: 2000
+
+alignment:
+  segment_beats: 50
+  continuity_penalty: 4.0
+  clean: true
+  trim: true
+  mae_bad_ms: 22
+  lag_range: 150
+
+artifacts:
+  enabled: true
+  residual_ms: 40
+  use_residual: true
+  use_missed: true
+  use_extra: true
+  use_ectopic: true
+
+# 达标标准：pass_ratio 可写 0~1，也可写 0~100 的百分数。
+criteria:
+  - metric: mae
+    op: "<"
+    threshold: 15
+    pass_ratio: 1.0
+    label: "MAE<15ms"
+  - metric: abs_rmssd_diff
+    op: "<="
+    threshold: 6
+    pass_ratio: 0.9
+    label: "|RMSSD差|≤6ms"
+  - metric: abs_rmssd_diff
+    op: "<="
+    threshold: 3
+    pass_ratio: 0.6
+    label: "|RMSSD差|≤3ms"
+
+reports:
+  xlsx: true
+  ppt: true
+  charts: true
+  ppt_template: null

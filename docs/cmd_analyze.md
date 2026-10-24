@@ -1,6 +1,6 @@
 # analyze 命令
 
-自动编排数据检查、准确度评估、原始信号诊断和必要的离线 PSD 分析，输出结构化明细、证据图和中文报告。别名：`ana`。
+自动编排数据检查、准确度评估、原始信号诊断和必要的离线 PSD 分析，输出结构化明细、证据图和中文报告。`--type hrv` 时改为执行 PPI/HRV 分段对齐、伪影剔除和达标分析。别名：`ana`。
 
 ```bash
 ghealth_tool analyze -i <输入CSV或结果目录> -o <输出目录> [options]
@@ -10,12 +10,12 @@ ghealth_tool analyze -i <输入CSV或结果目录> -o <输出目录> [options]
 |---|---|
 | `-i, --input` | 原始 CSV 文件/目录，或已有 offline 结果目录 |
 | `-o, --output` | 分析输出目录；带状态清单时可断点续跑 |
-| `--type` | `hr`、`spo2` 或 `other`，默认 `hr` |
-| `--rule` | analysis 规则文件；`other` 类型必填 |
-| `--chip` | 芯片型号；无法从信息行识别时必填 |
+| `--type` | `hr`、`spo2`、`other` 或 `hrv`，默认 `hr` |
+| `--rule` | analysis 规则文件；`other` 类型必填；`hrv` 自定义输入声明或达标标准时使用 |
+| `--chip` | 芯片型号；无法从信息行识别时必填；`hrv` 的 `format: chip` 也用它选择默认布局 |
 | `--scene` | `auto`、`static`、`dynamic`，默认 `auto` |
 | `--activity` | `auto`、`rest`、`walk`、`run`、`cycle`、`strength`、`interval`、`recovery`、`other`；显式值优先于路径和运动特征 |
-| `--sample-rate` | 覆盖采样率 Hz |
+| `--sample-rate` | 覆盖采样率 Hz；`hrv` 分离输入未声明单侧采样率时作为默认值 |
 | `--ref-column` | 覆盖参考值列 |
 | `--pred-column` | 覆盖算法结果列 |
 | `--timestamp-column` | 指定时间戳列 |
@@ -47,6 +47,33 @@ ghealth_tool analyze -i <输入CSV或结果目录> -o <输出目录> [options]
 
 输出目录与输入目录可以不同，也可以嵌套，但分析会自动排除输出目录及其子树，不把既有分析产物再次当作原始 CSV。原始文件不会被移动、改名或覆盖。
 
+## HRV 分段对齐分析（`--type hrv`）
+
+`analyze --type hrv` 读取 Device/Polar RRI 配对，执行伪影清洗、DP 分段对齐、首尾裁剪和不一致拍剔除，再按规则中的达标标准统计通过率，并生成 xlsx、PPT 和 Markdown。该分支不执行心率/血氧检查、evaluate、离线 PSD 诊断。
+
+```bash
+ghealth_tool analyze -i data/ -o hrv_out/ --type hrv
+ghealth_tool analyze -i data/ -o hrv_out/ --type hrv --rule custom_hrv.yaml
+```
+
+默认规则 `rules/analysis/analysis_hrv.yaml` 读取 `--input` 目录下匹配 `**/*_prealigned.csv` 的预对齐 CSV，每个文件包含 `device` 和 `polar_raw` 列。设备与 Polar 分开时，自定义 analysis 规则使用 `inputs.mode: separate` 和 `pairs` 声明。支持三种形态：
+
+1. 预对齐 CSV：一个文件同时包含 Device 与 Polar 的 RRI 列，参考 `data/*_prealigned.csv`。
+2. 分离 CSV / 芯片帧流：`device.format: csv` 用 `rri_name` 指定自定义 RRI 列；或 `format: chip` 使用芯片规则的 CSV 布局以及 `rri[0..3]`、`rri_valid_num`、`frame_cnt`。`sample_rate` 与 `frame_column` 同时存在时按发布相位过滤，避免同一 RRI 包被重复读取；未显式配置时使用 `--sample-rate` 或芯片默认 25 Hz。
+3. 日志：Device/Polar 任一侧或两侧使用 `format: log`，通过 `regex` 的命名捕获组（`rri_name`，默认 `rri`）提取 RRI；Polar HR txt 使用 `format: polar_txt`。
+
+`criteria` 配置每条标准的 `metric`、`op`、`threshold` 和 `pass_ratio`（0~1 或 0~100）。默认标准为 MAE<15ms 全部通过、|RMSSD差|≤6ms 通过率≥90%、≤3ms 通过率≥60%。字段、metric 取值和分离输入示例见 [rules.md](rules.md#hrv-分析规则type-hrv)。
+
+输出：
+
+- `hrv_summary.json` / `hrv_summary.csv`：逐记录指标与达标状态。
+- `hrv_result.xlsx`：简表、详细、说明三个 sheet。
+- `analysis_report.pptx`：封面 -> 结果简表与达标状态 -> 方法与口径 -> 每页两条记录对照 -> 结束页。
+- `analysis_report.md`：Markdown 摘要（`--report markdown/all`）。
+- `figures/hrv/`：分段对齐、剔除前后和按文件汇总图。
+
+HRV 不使用 `--check-report`、`--offline-result`、`--figure-dir` 或 `--fast-report`，传入会直接报错。`--report` 仍控制 Markdown/PPT 输出。
+
 ## 处理阶段
 
 原始 CSV 先执行完整性、参考值、信号质量和准确度检查。普通文件在证据足够时结束；`--focus` 文件无论正常与否都会继续所有适用阶段。证据不足时，心率分析会把文件复制到输出工作区，再按指定或默认版本调用离线算法并分析 PPG/ACC PSD。源文件不会被移动或覆盖。
@@ -58,7 +85,7 @@ ghealth_tool analyze -i <输入CSV或结果目录> -o <输出目录> [options]
 3. `plot` 生成报告证据图。报告正文主图固定优先使用跑库后的 PSD 时频图；找不到对应 PSD 图片时再复用已有 STFT/时频图，最后才现场生成 STFT。副图始终为当前记录单独调用 `plot --type time` 重新生成，不复用旧的 time 图片；副图可通过通道选择限制绘制内容，25 Hz 数据最多绘制 10 秒。
 4. 心率文件在结论为“证据不足”或无法确定关键图表时优先离线升级，并引用 `plot --type psd` 的 PNG。显式使用 `--no-offline` 时报告会记录未执行原因。
 
-报告只引用支撑当前原因的关键图。标准 PPT 页序为：封面 -> 整体准确度 -> 异常数据统计 -> 逐文件明细 -> 综合结论 -> 结束页；快速模式只保留封面、逐文件明细和结束页。每个唯一逻辑数据文件最多生成一页明细 PPT，不因 Polar warning 或其他附加证据额外分页；同一记录的主图、副图、复审警告和检查/诊断文字合并在该页。逻辑文件按规范化后的相对路径识别，斜杠形式或冗余 `./` 不会造成重复页，但不同目录下的同名文件仍分别报告。重复记录的图片、警告、备注和更具体的异常结论会合并保留。普通正常文件不额外生成图；异常文件、`--focus` 文件和已有 PSD 证据的“证据不足”文件才进入证据页。帧或时间戳异常无法由 `plot` 表达时，才单独生成采样间隔图。
+报告只引用支撑当前原因的关键图。标准 PPT 页序为：封面 -> 结果简表与达标状态 -> 方法与口径 -> 整体准确度 -> 异常数据统计 -> 逐文件明细 -> 综合结论 -> 结束页；快速模式只保留封面、逐文件明细和结束页。结果简表按文件展示 MAE、最大误差和各准确度阈值的覆盖率，并以“各阈值覆盖率均为 100%”标记达标；方法与口径页说明 check、evaluate、原始信号、PSD 和结论优先级。每个唯一逻辑数据文件最多生成一页明细 PPT，不因 Polar warning 或其他附加证据额外分页；同一记录的主图、副图、复审警告和检查/诊断文字合并在该页。逻辑文件按规范化后的相对路径识别，斜杠形式或冗余 `./` 不会造成重复页，但不同目录下的同名文件仍分别报告。重复记录的图片、警告、备注和更具体的异常结论会合并保留。普通正常文件不额外生成图；异常文件、`--focus` 文件和已有 PSD 证据的“证据不足”文件才进入证据页。帧或时间戳异常无法由 `plot` 表达时，才单独生成采样间隔图。
 
 ## 判断流程与依据
 
@@ -144,6 +171,8 @@ ghealth_tool analyze -i data/ -o analysis/ --type spo2 \
 - `analysis_report.md`、`analysis_report.pptx`：按 `--report` 生成。
 - `stages/`：check、evaluate 和离线升级的中间产物。
 
+`--type hrv` 另外输出 `hrv_summary.json`、`hrv_summary.csv`、`hrv_result.xlsx`，以及 `figures/hrv/`；页序为封面 -> 结果简表与达标状态 -> 方法与口径 -> 配对明细 -> 结束页。HRV 不产生 `analysis_summary.json` 和 `file_diagnosis.csv`。
+
 ## 准确度统计口径
 
 原始数据评估、已有 PSD、自动 offline 升级、结构化 CSV，以及 Markdown/PPT 报告始终使用
@@ -172,7 +201,7 @@ Polar 警告不会替换原分析结论。存在局部 Polar 异常的文件仍�
 
 算法原因只说明可能机制和证据，不输出算法优化方向。原始数据问题才会给出采集、佩戴、参考设备或时间对齐措施；没有可行原始数据措施时，报告为算法性能极限或证据不足。
 
-PPT 正文按模板现有槽位填写活动、文件名、精简 check 结果、诊断正文、主图和副图。主图使用 PSD/已有时频图，副图为本次报告重新生成的时间片段图；图片等比居中，不修改模板中的 Logo、页脚、字号或槽位边界。每条数据只保留一页正文，算法原因页不会显示建议行。
+PPT 正文按模板现有槽位填写活动、文件名、精简 check 结果、诊断正文、主图和副图。主图使用 PSD/已有时频图，副图为本次报告重新生成的时间片段图；图片等比居中，不修改模板中的 Logo、页脚、字号或槽位边界。结果简表页与方法页复用同一正文模板，只填充标题、正文和表格，不新增母版。每条数据只保留一页正文，算法原因页不会显示建议行。
 
 本报告属于工程数据诊断，不诊断血管疾病、心律失常或临床状态。心律不齐只可表述为参考数据可能受影响并建议人工复核。
 

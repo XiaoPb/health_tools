@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import fnmatch
 import json
+import math
 import posixpath
 import re
 from copy import copy, deepcopy
@@ -12,6 +13,9 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+import matplotlib
+
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
@@ -1036,6 +1040,219 @@ def _populate_accuracy(
     _remove_secondary_picture(slide)
 
 
+def _populate_result_summary(
+    slide,
+    records: Sequence[AnalysisRecord],
+    thresholds: Sequence[float],
+    *,
+    page_number: int = 1,
+    page_count: int = 1,
+) -> None:
+    """填充 HR/SpO2 的逐文件准确度简表与达标状态。"""
+    from pptx.dml.color import RGBColor
+    from pptx.enum.shapes import PP_PLACEHOLDER
+    from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
+    from pptx.util import Inches, Pt
+
+    from health_tools.utils.accuracy import format_accuracy_threshold
+
+    title = _placeholder(slide, PP_PLACEHOLDER.TITLE)
+    subtitle = _filename_shape(slide)
+    body = _body_shape(slide)
+    content = _placeholder(slide, PP_PLACEHOLDER.OBJECT)
+    title_text = "结果简表与达标状态"
+    if page_count > 1:
+        title_text += f"（{page_number}/{page_count}）"
+    if title:
+        _set_text(title, title_text)
+    if subtitle:
+        _set_text(subtitle, "按文件准确度与阈值覆盖")
+    if body:
+        labels = " / ".join(f"±{format_accuracy_threshold(value)}" for value in thresholds)
+        _set_compact_body_text(
+            body,
+            f"共 {len(records)} 个文件；阈值 {labels} bpm。" "达标表示各阈值覆盖率均为 100%。",
+        )
+    if not content:
+        _remove_secondary_picture(slide)
+        return
+    left, top, width = content.left, content.top, content.width
+    content._element.getparent().remove(content._element)
+    row_height = Inches(0.38)
+    headers = [
+        "文件",
+        "场景",
+        "MAE",
+        "最大误差",
+        *(f"±{format_accuracy_threshold(value)}" for value in thresholds),
+        "达标",
+    ]
+    table = slide.shapes.add_table(
+        len(records) + 1,
+        len(headers),
+        left,
+        top,
+        width,
+        row_height * (len(records) + 1),
+    ).table
+    fixed = [0.22, 0.11, 0.09, 0.09]
+    remaining = max(1.0 - sum(fixed) - 0.08, 0.10)
+    fractions = [*fixed, *((remaining / len(thresholds)) for _ in thresholds), 0.08]
+    for column, fraction in zip(table.columns, fractions):
+        column.width = int(width * fraction)
+    for column, header in enumerate(headers):
+        cell = table.cell(0, column)
+        cell.text = header
+        cell.vertical_anchor = MSO_ANCHOR.MIDDLE
+        cell.fill.solid()
+        cell.fill.fore_color.rgb = RGBColor(13, 110, 253)
+        for paragraph in cell.text_frame.paragraphs:
+            paragraph.alignment = PP_ALIGN.CENTER
+            for run in paragraph.runs:
+                run.font.name = "微软雅黑"
+                run.font.size = Pt(9.5)
+                run.font.bold = True
+                run.font.color.rgb = RGBColor(255, 255, 255)
+    for row_index, record in enumerate(records, 1):
+        metrics = _accuracy_metrics_for_record(record)
+        coverage = [
+            _metric_value(metrics, f"within_{format_accuracy_threshold(value)}")
+            for value in thresholds
+        ]
+        status = _coverage_status(coverage)
+        values = [
+            Path(record.file).name,
+            record.scene_label or record.scene,
+            _format_metric(_metric_value(metrics, "mae")),
+            _format_metric(_metric_value(metrics, "max_error")),
+            *("-" if value is None else f"{value:.1f}%" for value in coverage),
+            status,
+        ]
+        for column, value in enumerate(values):
+            cell = table.cell(row_index, column)
+            cell.text = value
+            cell.vertical_anchor = MSO_ANCHOR.MIDDLE
+            cell.margin_left = Inches(0.03)
+            cell.margin_right = Inches(0.03)
+            if row_index % 2 == 0:
+                cell.fill.solid()
+                cell.fill.fore_color.rgb = RGBColor(238, 246, 255)
+            color, bold = RGBColor(0x33, 0x33, 0x33), False
+            if value == "PASS":
+                color, bold = RGBColor(0x2E, 0x7D, 0x32), True
+            elif value == "FAIL":
+                color, bold = RGBColor(0xC0, 0x39, 0x2B), True
+            for paragraph in cell.text_frame.paragraphs:
+                paragraph.alignment = PP_ALIGN.CENTER
+                for run in paragraph.runs:
+                    run.font.name = "微软雅黑"
+                    run.font.size = Pt(9)
+                    run.font.bold = bold
+                    run.font.color.rgb = color
+    labels = " / ".join(f"±{format_accuracy_threshold(value)}" for value in thresholds)
+    if labels:
+        _add_textbox(
+            slide,
+            [f"阈值 {labels} bpm；达标 = 各阈值覆盖率均为 100%。"],
+            left=Inches(0.7),
+            top=Inches(6.45),
+            width=Inches(11.9),
+            height=Inches(0.4),
+            size=10.5,
+        )
+    _remove_secondary_picture(slide)
+
+
+def _metric_value(metrics: Dict[str, Any], key: str) -> Optional[float]:
+    value = metrics.get(key)
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _format_metric(value: Optional[float]) -> str:
+    return "-" if value is None else f"{value:.2f}"
+
+
+def _coverage_status(values: Sequence[Optional[float]]) -> str:
+    if not values or any(value is None for value in values):
+        return "—"
+    return "PASS" if all(float(value) >= 100.0 for value in values) else "FAIL"
+
+
+def _add_textbox(
+    slide,
+    lines: Sequence[str],
+    *,
+    left,
+    top,
+    width,
+    height,
+    size: float = 12.0,
+) -> None:
+    """在只有标题/表格的版式上补充说明文字。"""
+    from pptx.dml.color import RGBColor
+    from pptx.util import Pt
+
+    box = slide.shapes.add_textbox(left, top, width, height)
+    frame = box.text_frame
+    frame.word_wrap = True
+    for index, line in enumerate(lines):
+        paragraph = frame.paragraphs[0] if index == 0 else frame.add_paragraph()
+        paragraph.line_spacing = 1.1
+        run = paragraph.add_run()
+        run.text = line
+        run.font.name = "微软雅黑"
+        run.font.size = Pt(size)
+        run.font.color.rgb = RGBColor(0x33, 0x33, 0x33)
+
+
+def _populate_method(slide, thresholds: Sequence[float]) -> None:
+    """填充分析流程与口径说明页。"""
+    from pptx.enum.shapes import PP_PLACEHOLDER
+    from pptx.util import Inches
+
+    from health_tools.utils.accuracy import format_accuracy_threshold
+
+    title = _placeholder(slide, PP_PLACEHOLDER.TITLE)
+    subtitle = _filename_shape(slide)
+    body = _body_shape(slide)
+    labels = " / ".join(f"±{format_accuracy_threshold(value)}" for value in thresholds)
+    lines = [
+        "1. check：范围、帧、时间戳、ACC、居中和 Ipd 转换；只有 FAIL 进入异常归类。",
+        "2. evaluate：逐文件 MAE、RMSE、标准差、相关性和有效样本数。",
+        f"3. 准确度阈值：{labels} bpm；按 strict/inclusive 配置计入。",
+        "4. 原始信号：缺失、平线、饱和、基线漂移、通道一致性和运动幅度。",
+        "5. PSD 证据：证据不足或 --focus 时优先离线升级并引用时频图。",
+        "6. 结论优先级：参考数据 > 原始数据 > 算法机制 > 性能极限 > 未发现异常/证据不足。",
+    ]
+    if title:
+        _set_text(title, "方法与口径")
+    if subtitle:
+        _set_text(subtitle, "从原始数据到结论的证据链")
+    if body:
+        _set_compact_body_text(body, "\n".join(lines))
+    else:
+        left = title.left if title else 914400
+        top = (title.top + title.height + 182880) if title else 1737360
+        width = title.width if title else 10972800
+        _add_textbox(slide, lines, left=left, top=top, width=width, height=Inches(4.6), size=13.5)
+    content = _primary_picture(slide)
+    if content:
+        content._element.getparent().remove(content._element)
+    check_shape = _check_shape(slide)
+    if check_shape:
+        _set_text(check_shape, "")
+    for shape in list(slide.shapes):
+        if shape.is_placeholder and shape.placeholder_format.type == PP_PLACEHOLDER.OBJECT:
+            shape._element.getparent().remove(shape._element)
+    _remove_secondary_picture(slide)
+
+
 def write_ppt(
     records: Iterable[AnalysisRecord],
     output: Path,
@@ -1113,6 +1330,23 @@ def write_ppt(
 
     thresholds = _accuracy_thresholds(accuracy_thresholds)
     rows = _accuracy_rows(source_records, thresholds)
+    summary_pages = [records[index : index + 10] for index in range(0, len(records), 10)] or [[]]
+    summary_slide = _add_slide_before_ending(prs, prs.slide_layouts[5])
+    for page_index, page_records in enumerate(summary_pages):
+        slide = (
+            summary_slide
+            if page_index == 0
+            else _add_slide_before_ending(prs, prs.slide_layouts[5])
+        )
+        _populate_result_summary(
+            slide,
+            page_records,
+            thresholds,
+            page_number=page_index + 1,
+            page_count=len(summary_pages),
+        )
+    method_slide = _add_slide_before_ending(prs, prs.slide_layouts[5])
+    _populate_method(method_slide, thresholds)
     threshold_pages = [thresholds[index : index + 3] for index in range(0, len(thresholds), 3)]
     accuracy_slide = _add_slide_before_ending(prs, prs.slide_layouts[5])
     accuracy_content = _placeholder(accuracy_slide, PP_PLACEHOLDER.OBJECT)

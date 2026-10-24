@@ -65,10 +65,19 @@ ANALYSIS_AUXILIARY_CSVS = {
 def _validate(request: AnalyzeRequest) -> None:
     if request.fast_report and (request.check_report_path is None or not request.figure_paths):
         raise RequestValidationError("--fast-report 必须同时提供 --check-report 和 --figure-dir")
-    if request.analysis_type not in {"hr", "spo2", "other"}:
-        raise RequestValidationError("analysis_type 仅支持 hr、spo2 或 other")
+    if request.analysis_type not in {"hr", "spo2", "other", "hrv"}:
+        raise RequestValidationError("analysis_type 仅支持 hr、spo2、other 或 hrv")
     if request.analysis_type == "other" and not request.rule_file:
         raise RequestValidationError("other 分析必须提供 --rule")
+    if request.analysis_type == "hrv":
+        if request.fast_report:
+            raise RequestValidationError("HRV 分析不支持 --fast-report")
+        if request.check_report_path is not None:
+            raise RequestValidationError("HRV 分析不支持 --check-report")
+        if request.offline_result_path is not None:
+            raise RequestValidationError("HRV 分析不支持 --offline-result")
+        if request.figure_paths:
+            raise RequestValidationError("HRV 分析不支持 --figure-dir")
     if request.scene not in {"auto", "static", "dynamic"}:
         raise RequestValidationError("scene 仅支持 auto、static 或 dynamic")
     if request.activity not in {
@@ -217,6 +226,9 @@ def _remove_owned_analysis_outputs(output: Path) -> None:
         output / "segment_diagnosis.csv",
         output / "analysis_report.md",
         output / "analysis_report.pptx",
+        output / "hrv_summary.json",
+        output / "hrv_summary.csv",
+        output / "hrv_result.xlsx",
         output / "stages",
         output / "figures",
         output / "evaluate_input",
@@ -1488,6 +1500,95 @@ def _offline_input_view(source: Path, output: Path, vshb_files: Sequence[Path]) 
     return view
 
 
+def _run_hrv_analysis(request: AnalyzeRequest, context: ExecutionContext) -> AnalyzeResult:
+    """HRV 分支：读取 RRI 配对、分段对齐、达标判定并生成 xlsx/PPT。"""
+    from health_tools.core.hrv.models import HrvRule
+    from health_tools.core.hrv.pipeline import run_hrv_analysis
+
+    source = _require_path(request.input_path)
+    output = Path(request.output_path)
+    rule_name = request.rule_file or "analysis_hrv.yaml"
+    rule = _load_rule(RuleLoader.load_analysis_rule, rule_name, "分析")
+    if rule.type != "hrv":
+        raise RequestValidationError("HRV 分析需要 type: hrv 的分析规则")
+    try:
+        hrv_rule = HrvRule.from_analysis_rule(
+            rule,
+            chip_name=request.chip_name,
+            sample_rate=request.sample_rate,
+            rule_file=request.rule_file or rule_name,
+        )
+    except ValueError as exc:
+        raise RequestValidationError(f"HRV 规则无效: {exc}") from exc
+
+    request_key = _request_key(request, source)
+    core_outputs = [
+        output / "hrv_summary.json",
+        output / "hrv_result.xlsx",
+        output / "analysis_report.pptx",
+    ]
+    state = _prepare_workspace(request, output, request_key, core_outputs)
+    report_fingerprint = _stage_fingerprint("report", request_key)
+    state.start("report", report_fingerprint)
+
+    def progress(message: str, completed: int, total: int) -> None:
+        context.emit(ProgressEvent("analyze", "hrv", completed, total, message))
+
+    try:
+        result = run_hrv_analysis(
+            source,
+            hrv_rule,
+            output,
+            chip_name=request.chip_name,
+            report=request.report,
+            progress=progress,
+            rule_file=request.rule_file or rule_name,
+        )
+    except ValueError as exc:
+        state.fail("report", exc)
+        raise RequestValidationError(str(exc)) from exc
+    except Exception as exc:
+        state.fail("report", exc)
+        raise
+
+    items = tuple(
+        ItemResult(
+            ItemStatus.OK if record.overall_pass else ItemStatus.WARN,
+            record.name,
+            record.figure or "",
+            reason=record.conclusion,
+            detail=(
+                f"MAE={record.mae1:.2f} ms；|RMSSD差|={record.dR1:.2f} ms；"
+                f"达标项 {sum(1 for value in record.criterion_pass.values() if value)}"
+                f"/{len(record.criterion_pass)}"
+            ),
+            category=record.category,
+            rows=record.n,
+        )
+        for record in result.summary.records
+    )
+    reports = tuple(
+        path
+        for path in (result.ppt_path, result.markdown_path, result.xlsx_path)
+        if path is not None
+    )
+    detail_paths = tuple(
+        path for path in (result.csv_path, *result.figure_paths) if path is not None
+    )
+    artifacts = tuple([*reports, result.summary_path, *detail_paths])
+    state.complete("report", artifacts, fingerprint=report_fingerprint)
+    counts = Counter(record.conclusion for record in result.summary.records)
+    return AnalyzeResult(
+        batch=BatchResult("analyze", items, artifacts),
+        output_dir=output,
+        reports=reports,
+        summary_path=result.summary_path,
+        detail_paths=detail_paths,
+        escalated_files=(),
+        conclusion_counts=dict(counts),
+    )
+
+
 def run_analyze(
     request: AnalyzeRequest, *, context: Optional[ExecutionContext] = None
 ) -> AnalyzeResult:
@@ -1524,6 +1625,8 @@ def run_analyze(
             summary_path=manifest,
             conclusion_counts={"快速报告": len(records)},
         )
+    if request.analysis_type == "hrv":
+        return _run_hrv_analysis(request, ctx)
     source = _require_path(request.input_path)
     output = Path(request.output_path)
     core_outputs = [

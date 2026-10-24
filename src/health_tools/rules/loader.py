@@ -291,6 +291,11 @@ class RuleLoader:
             sampling=data.get("sampling", {}),
             offline=data.get("offline", {}),
             description=data.get("description", ""),
+            inputs=data.get("inputs") or {},
+            criteria=data.get("criteria") or [],
+            alignment=data.get("alignment") or {},
+            artifacts=data.get("artifacts") or {},
+            reports=data.get("reports") or {},
         )
 
     @classmethod

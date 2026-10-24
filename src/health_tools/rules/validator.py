@@ -837,11 +837,14 @@ class RuleValidator:
 
     @staticmethod
     def _validate_analysis_rule(rule: dict, strict: bool) -> List[str]:
+        if rule.get("type") == "hrv":
+            return RuleValidator._validate_hrv_analysis_rule(rule, strict)
+
         errors = []
         if "version" not in rule:
             errors.append("缺少 'version' 字段")
         if rule.get("type") not in {"hr", "spo2", "other"}:
-            errors.append("分析规则 'type' 必须是 hr、spo2 或 other")
+            errors.append("分析规则 'type' 必须是 hr、spo2、other 或 hrv")
         if not isinstance(rule.get("columns"), dict):
             errors.append("分析规则缺少有效的 'columns' 映射")
         if not isinstance(rule.get("detectors"), list) or not rule.get("detectors"):
@@ -868,6 +871,256 @@ class RuleValidator:
         if strict and "description" not in rule:
             errors.append("[严格模式] 缺少 'description' 字段")
         return errors
+
+    HRV_SOURCE_FORMATS = {"csv", "chip", "polar_txt", "log"}
+    HRV_METRICS = {
+        "mae",
+        "abs_rmssd_diff",
+        "rmssd_device",
+        "rmssd_polar",
+        "mae_before",
+        "abs_rmssd_diff_before",
+        "artifact_ratio",
+        "n",
+    }
+    HRV_OPERATORS = {"<", "<=", ">", ">=", "==", "!="}
+
+    @staticmethod
+    def _validate_hrv_analysis_rule(rule: dict, strict: bool) -> List[str]:
+        """校验 type=hrv 的分析规则：输入声明、达标标准与算法参数。"""
+        errors: List[str] = []
+        if "version" not in rule:
+            errors.append("缺少 'version' 字段")
+
+        inputs = rule.get("inputs")
+        if not isinstance(inputs, dict):
+            errors.append("HRV 规则缺少有效的 'inputs' 映射")
+        else:
+            mode = inputs.get("mode", "prealigned")
+            if mode not in {"prealigned", "separate"}:
+                errors.append("inputs.mode 必须是 prealigned 或 separate")
+            if mode == "prealigned":
+                glob_value = inputs.get("glob", "**/*_prealigned.csv")
+                if not isinstance(glob_value, str) or not glob_value.strip():
+                    errors.append("inputs.glob 必须是非空字符串")
+                for key in ("device_column", "polar_column", "polar_base_column", "name_suffix"):
+                    if key in inputs and not isinstance(inputs[key], str):
+                        errors.append(f"inputs.{key} 必须是字符串")
+                for key in ("device_column", "polar_column"):
+                    if not isinstance(inputs.get(key), str) or not inputs.get(key, "").strip():
+                        errors.append(f"inputs.{key} 必须是非空字符串")
+                if "use_polar_base" in inputs and not isinstance(inputs["use_polar_base"], bool):
+                    errors.append("inputs.use_polar_base 必须是布尔值")
+            else:
+                pairs = inputs.get("pairs")
+                if not isinstance(pairs, list) or not pairs:
+                    errors.append("inputs.pairs 必须是非空列表")
+                else:
+                    names = set()
+                    for index, pair in enumerate(pairs):
+                        prefix = f"inputs.pairs[{index}]"
+                        if not isinstance(pair, dict):
+                            errors.append(f"{prefix} 必须是映射")
+                            continue
+                        name = pair.get("name")
+                        if not isinstance(name, str) or not name.strip():
+                            errors.append(f"{prefix}.name 必须是非空字符串")
+                        elif name in names:
+                            errors.append(f"{prefix}.name 重复: {name}")
+                        else:
+                            names.add(name)
+                        for side in ("device", "polar"):
+                            spec = pair.get(side)
+                            if not isinstance(spec, dict):
+                                errors.append(f"{prefix}.{side} 必须是映射")
+                                continue
+                            errors.extend(
+                                RuleValidator._validate_hrv_source(spec, f"{prefix}.{side}")
+                            )
+
+        criteria = rule.get("criteria")
+        if not isinstance(criteria, list) or not criteria:
+            errors.append("HRV 规则 'criteria' 必须是非空列表")
+        else:
+            for index, criterion in enumerate(criteria):
+                prefix = f"criteria[{index}]"
+                if not isinstance(criterion, dict):
+                    errors.append(f"{prefix} 必须是映射")
+                    continue
+                metric = criterion.get("metric")
+                if metric not in RuleValidator.HRV_METRICS:
+                    errors.append(
+                        f"{prefix}.metric 仅支持: " + ", ".join(sorted(RuleValidator.HRV_METRICS))
+                    )
+                operator = criterion.get("op")
+                if operator not in RuleValidator.HRV_OPERATORS:
+                    errors.append(
+                        f"{prefix}.op 仅支持: " + ", ".join(sorted(RuleValidator.HRV_OPERATORS))
+                    )
+                if not RuleValidator._is_finite(criterion.get("threshold")):
+                    errors.append(f"{prefix}.threshold 必须是有限数")
+                ratio = criterion.get("pass_ratio", 1.0)
+                if (
+                    not isinstance(ratio, (int, float))
+                    or isinstance(ratio, bool)
+                    or not math.isfinite(float(ratio))
+                    or float(ratio) < 0
+                    or float(ratio) > 100
+                ):
+                    errors.append(f"{prefix}.pass_ratio 必须是 0~1 或 0~100 的数值")
+                label = criterion.get("label")
+                if label is not None and (not isinstance(label, str) or not label.strip()):
+                    errors.append(f"{prefix}.label 必须是非空字符串")
+
+        alignment = rule.get("alignment")
+        if alignment is not None:
+            if not isinstance(alignment, dict):
+                errors.append("HRV 规则 'alignment' 必须是映射")
+            else:
+                errors.extend(
+                    RuleValidator._validate_hrv_positive_integer(
+                        alignment, "segment_beats", "alignment.segment_beats"
+                    )
+                )
+                errors.extend(
+                    RuleValidator._validate_hrv_positive_integer(
+                        alignment, "lag_range", "alignment.lag_range"
+                    )
+                )
+                errors.extend(
+                    RuleValidator._validate_non_negative_number(
+                        alignment, "continuity_penalty", "alignment.continuity_penalty"
+                    )
+                )
+                errors.extend(
+                    RuleValidator._validate_non_negative_number(
+                        alignment, "mae_bad_ms", "alignment.mae_bad_ms"
+                    )
+                )
+                for key in ("clean", "trim"):
+                    if key in alignment and not isinstance(alignment[key], bool):
+                        errors.append(f"alignment.{key} 必须是布尔值")
+
+        artifacts = rule.get("artifacts")
+        if artifacts is not None:
+            if not isinstance(artifacts, dict):
+                errors.append("HRV 规则 'artifacts' 必须是映射")
+            else:
+                if "enabled" in artifacts and not isinstance(artifacts["enabled"], bool):
+                    errors.append("artifacts.enabled 必须是布尔值")
+                errors.extend(
+                    RuleValidator._validate_non_negative_number(
+                        artifacts, "residual_ms", "artifacts.residual_ms"
+                    )
+                )
+                for key in ("use_residual", "use_missed", "use_extra", "use_ectopic"):
+                    if key in artifacts and not isinstance(artifacts[key], bool):
+                        errors.append(f"artifacts.{key} 必须是布尔值")
+
+        reports = rule.get("reports")
+        if reports is not None:
+            if not isinstance(reports, dict):
+                errors.append("HRV 规则 'reports' 必须是映射")
+            else:
+                for key in ("xlsx", "ppt", "charts"):
+                    if key in reports and not isinstance(reports[key], bool):
+                        errors.append(f"reports.{key} 必须是布尔值")
+                template = reports.get("ppt_template")
+                if template is not None and (not isinstance(template, str) or not template.strip()):
+                    errors.append("reports.ppt_template 必须是非空字符串或 null")
+
+        if strict and "description" not in rule:
+            errors.append("[严格模式] 缺少 'description' 字段")
+        return errors
+
+    @staticmethod
+    def _validate_hrv_source(spec: dict, prefix: str) -> List[str]:
+        """校验设备或 Polar 单侧输入声明。"""
+        errors: List[str] = []
+        source_format = spec.get("format", "csv")
+        if source_format not in RuleValidator.HRV_SOURCE_FORMATS:
+            errors.append(
+                f"{prefix}.format 仅支持: " + ", ".join(sorted(RuleValidator.HRV_SOURCE_FORMATS))
+            )
+        path = spec.get("path")
+        glob_value = spec.get("glob")
+        if path is None and glob_value is None:
+            errors.append(f"{prefix} 必须提供 path 或 glob")
+        for key in ("path", "glob"):
+            value = spec.get(key)
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                errors.append(f"{prefix}.{key} 必须是非空字符串")
+        for key in ("delimiter", "encoding", "rri_name", "valid_column", "frame_column", "chip"):
+            value = spec.get(key)
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                errors.append(f"{prefix}.{key} 必须是非空字符串")
+        rri_columns = spec.get("rri_columns")
+        if rri_columns is not None:
+            if not isinstance(rri_columns, list) or not rri_columns:
+                errors.append(f"{prefix}.rri_columns 必须是非空列表")
+            elif any(not isinstance(item, str) or not item.strip() for item in rri_columns):
+                errors.append(f"{prefix}.rri_columns 只能包含非空字符串")
+        sample_rate = spec.get("sample_rate")
+        if sample_rate is not None:
+            if (
+                not isinstance(sample_rate, (int, float))
+                or isinstance(sample_rate, bool)
+                or not math.isfinite(float(sample_rate))
+                or float(sample_rate) <= 0
+            ):
+                errors.append(f"{prefix}.sample_rate 必须是有限正数")
+        phase = spec.get("phase")
+        if phase is not None and (
+            not isinstance(phase, int) or isinstance(phase, bool) or phase < 0
+        ):
+            errors.append(f"{prefix}.phase 必须是非负整数")
+        header_row = spec.get("header_row")
+        if header_row is not None and (
+            not isinstance(header_row, int) or isinstance(header_row, bool) or header_row < 1
+        ):
+            errors.append(f"{prefix}.header_row 必须是正整数")
+        regex = spec.get("regex")
+        if source_format == "log":
+            if not isinstance(regex, str) or not regex.strip():
+                errors.append(f"{prefix}.regex 是 log 格式的必填项")
+            else:
+                try:
+                    compiled = re.compile(regex)
+                except re.error as exc:
+                    errors.append(f"{prefix}.regex 正则错误: {exc}")
+                else:
+                    rri_name = spec.get("rri_name", "rri")
+                    if isinstance(rri_name, str) and rri_name not in compiled.groupindex:
+                        errors.append(f"{prefix}.regex 缺少命名捕获组 '{rri_name}'")
+        rr_min = spec.get("rr_min_ms")
+        rr_max = spec.get("rr_max_ms")
+        for key, value in (("rr_min_ms", rr_min), ("rr_max_ms", rr_max)):
+            if value is not None and (
+                not isinstance(value, (int, float))
+                or isinstance(value, bool)
+                or not math.isfinite(float(value))
+                or float(value) <= 0
+            ):
+                errors.append(f"{prefix}.{key} 必须是有限正数")
+        if isinstance(rr_min, (int, float)) and isinstance(rr_max, (int, float)):
+            if float(rr_min) >= float(rr_max):
+                errors.append(f"{prefix}.rr_min_ms 必须小于 rr_max_ms")
+        return errors
+
+    @staticmethod
+    def _validate_hrv_positive_integer(config: dict, key: str, label: str) -> List[str]:
+        if key not in config or config[key] is None:
+            return []
+        value = config[key]
+        if (
+            not isinstance(value, (int, float))
+            or isinstance(value, bool)
+            or not math.isfinite(float(value))
+            or not float(value).is_integer()
+            or float(value) <= 0
+        ):
+            return [f"{label} 必须是正整数"]
+        return []
 
     @staticmethod
     def _validate_extra_source_config(config: dict, prefix: str) -> List[str]:
