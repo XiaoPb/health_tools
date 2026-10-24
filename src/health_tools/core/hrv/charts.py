@@ -16,8 +16,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib import font_manager
 
+from health_tools.models.rules import HrvCriterionRule
+
 from .alignment import rmssd
-from .models import HrvCriterion, HrvRecord
+from .models import HrvRecord
 
 _FONT_SET = False
 
@@ -251,7 +253,7 @@ def plot_segmented_alignment(
 def plot_aggregate_bars(
     records: Sequence[HrvRecord],
     out_path: Path,
-    criteria: Sequence[HrvCriterion],
+    criteria: Sequence[HrvCriterionRule],
     *,
     segment_beats: int = 50,
     fmt: str = "png",

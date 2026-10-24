@@ -1,3 +1,6 @@
+import math
+import re
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, cast
 
@@ -15,11 +18,97 @@ from health_tools.models.rules import (
     ConvertRule,
     DataColumn,
     EvaluateRule,
+    HrvAlignmentRule,
+    HrvArtifactsRule,
+    HrvCriterionRule,
+    HrvInputsRule,
+    HrvReportsRule,
+    HrvRule,
+    HrvSourceRule,
     ParsePattern,
     ParseRule,
     normalize_check_issue_priority,
 )
 from health_tools.utils.columns import expand_columns as _expand_columns
+
+
+def _as_mapping(value: Any, path: str) -> Dict[str, Any]:
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(f"{path} 必须是映射")
+    return value
+
+
+def _optional_str(value: Any, path: str, *, default: Optional[str] = None) -> Optional[str]:
+    if value is None:
+        return default
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{path} 必须是非空字符串")
+    return value.strip()
+
+
+def _required_str(value: Any, path: str) -> str:
+    result = _optional_str(value, path)
+    if result is None:
+        raise ValueError(f"{path} 不能为空")
+    return result
+
+
+def _str_list(value: Any, path: str) -> List[str]:
+    if value is None:
+        return []
+    if not isinstance(value, list) or any(
+        not isinstance(item, str) or not item.strip() for item in value
+    ):
+        raise ValueError(f"{path} 必须是字符串列表")
+    return [item.strip() for item in value]
+
+
+def _optional_float(
+    value: Any,
+    path: str,
+    *,
+    default: Optional[float] = None,
+    positive: bool = False,
+    minimum: Optional[float] = None,
+) -> Optional[float]:
+    if value is None:
+        return default
+    if (
+        not isinstance(value, (int, float))
+        or isinstance(value, bool)
+        or not math.isfinite(float(value))
+    ):
+        raise ValueError(f"{path} 必须是有限数值")
+    number = float(value)
+    if positive and number <= 0:
+        raise ValueError(f"{path} 必须大于 0")
+    if minimum is not None and number < minimum:
+        raise ValueError(f"{path} 不能小于 {minimum}")
+    return number
+
+
+def _optional_int(
+    value: Any,
+    path: str,
+    *,
+    default: Optional[int] = None,
+    minimum: int = 0,
+) -> Optional[int]:
+    if value is None:
+        return default
+    if not isinstance(value, int) or isinstance(value, bool) or value < minimum:
+        raise ValueError(f"{path} 必须是不小于 {minimum} 的整数")
+    return value
+
+
+def _optional_bool(value: Any, path: str, *, default: bool) -> bool:
+    if value is None:
+        return default
+    if not isinstance(value, bool):
+        raise ValueError(f"{path} 必须是布尔值")
+    return value
 
 
 def _build_accuracy_mark(mark: dict) -> AccuracyMarkRule:
@@ -152,6 +241,7 @@ class RuleLoader:
             acc_columns=data.get("acc_columns", {}),
             frame_column=data.get("frame_column", ""),
             check_columns=data.get("check_columns", {}),
+            rri=data.get("rri", {}),
         )
 
     @classmethod
@@ -279,9 +369,244 @@ class RuleLoader:
         )
 
     @classmethod
+    def _build_hrv_source(cls, data: Dict[str, Any], path: str) -> HrvSourceRule:
+        source_format = _optional_str(data.get("format"), f"{path}.format") or "csv"
+        path_regex = _required_str(data.get("path_regex"), f"{path}.path_regex")
+        try:
+            source = HrvSourceRule(
+                format=source_format,
+                path_regex=path_regex,
+                chip=_optional_str(data.get("chip"), f"{path}.chip"),
+                rri_name=_optional_str(data.get("rri_name"), f"{path}.rri_name"),
+                rri_columns=_str_list(data.get("rri_columns"), f"{path}.rri_columns"),
+                valid_column=_optional_str(data.get("valid_column"), f"{path}.valid_column"),
+                frame_column=_optional_str(data.get("frame_column"), f"{path}.frame_column"),
+                sample_rate=_optional_float(
+                    data.get("sample_rate"), f"{path}.sample_rate", positive=True
+                ),
+                phase=_optional_int(data.get("phase"), f"{path}.phase", minimum=0),
+                parse_rule=_optional_str(data.get("parse_rule"), f"{path}.parse_rule"),
+                regex=_optional_str(data.get("regex"), f"{path}.regex"),
+                columns=_str_list(data.get("columns"), f"{path}.columns"),
+                rri_column=_optional_str(data.get("rri_column"), f"{path}.rri_column"),
+                contact_column=_optional_str(data.get("contact_column"), f"{path}.contact_column"),
+                contact_values=_str_list(data.get("contact_values"), f"{path}.contact_values"),
+                rr_min_ms=cast(
+                    float,
+                    _optional_float(
+                        data.get("rr_min_ms"), f"{path}.rr_min_ms", default=300.0, positive=True
+                    ),
+                ),
+                rr_max_ms=cast(
+                    float,
+                    _optional_float(
+                        data.get("rr_max_ms"), f"{path}.rr_max_ms", default=2000.0, positive=True
+                    ),
+                ),
+                delimiter=_optional_str(data.get("delimiter"), f"{path}.delimiter"),
+                encoding=_optional_str(data.get("encoding"), f"{path}.encoding"),
+                header_row=_optional_int(data.get("header_row"), f"{path}.header_row", minimum=1),
+                data_start_row=_optional_int(
+                    data.get("data_start_row"), f"{path}.data_start_row", minimum=1
+                ),
+            )
+        except re.error as exc:
+            raise ValueError(f"{path}.path_regex 正则错误: {exc}") from exc
+        if source.format not in {"csv", "chip", "log"}:
+            raise ValueError(f"{path}.format 仅支持 csv、chip 或 log")
+        if source.format == "chip":
+            if not source.chip:
+                raise ValueError(f"{path}.chip 是 chip 格式的必填项")
+        elif source.format == "csv":
+            if not source.rri_name and not source.rri_columns:
+                raise ValueError(f"{path} 必须提供 rri_name 或 rri_columns")
+            if source.phase is not None and source.sample_rate is None:
+                raise ValueError(f"{path}.phase 需要同时配置 sample_rate")
+        else:
+            if not source.parse_rule and not (source.regex and source.columns):
+                raise ValueError(f"{path} 的 log 格式必须提供 parse_rule 或 regex+columns")
+            if not source.rri_column:
+                raise ValueError(f"{path}.rri_column 是 log 格式的必填项")
+        if source.rr_min_ms >= source.rr_max_ms:
+            raise ValueError(f"{path}.rr_min_ms 必须小于 rr_max_ms")
+        return source
+
+    @classmethod
+    def _build_hrv_sources(cls, value: Any, path: str) -> List[HrvSourceRule]:
+        if isinstance(value, dict):
+            items = [value]
+        elif isinstance(value, list) and value:
+            items = value
+        else:
+            raise ValueError(f"{path} 必须是映射或非空列表")
+        sources: List[HrvSourceRule] = []
+        for index, item in enumerate(items):
+            sources.append(
+                cls._build_hrv_source(_as_mapping(item, f"{path}[{index}]"), f"{path}[{index}]")
+            )
+        return sources
+
+    @classmethod
+    def _build_hrv_inputs(cls, data: Dict[str, Any]) -> HrvInputsRule:
+        mode = _optional_str(data.get("mode"), "inputs.mode") or "prealigned"
+        if mode not in {"prealigned", "separate"}:
+            raise ValueError("inputs.mode 必须是 prealigned 或 separate")
+        if mode == "prealigned":
+            path_regex = _required_str(data.get("path_regex"), "inputs.path_regex")
+            name_group = _optional_str(data.get("name_group"), "inputs.name_group") or "name"
+            if name_group not in re.compile(path_regex).groupindex:
+                raise ValueError(f"inputs.path_regex 缺少命名捕获组 '{name_group}'")
+            return HrvInputsRule(
+                mode=mode,
+                path_regex=path_regex,
+                name_group=name_group,
+                category_group=_optional_str(data.get("category_group"), "inputs.category_group"),
+                device_column=_optional_str(
+                    data.get("device_column"), "inputs.device_column", default="device"
+                )
+                or "device",
+                polar_column=_optional_str(
+                    data.get("polar_column"), "inputs.polar_column", default="polar_raw"
+                )
+                or "polar_raw",
+                polar_base_column=_optional_str(
+                    data.get("polar_base_column"), "inputs.polar_base_column", default="polar_base"
+                )
+                or "polar_base",
+                use_polar_base=_optional_bool(
+                    data.get("use_polar_base"), "inputs.use_polar_base", default=False
+                ),
+            )
+        pair_key = _optional_str(data.get("pair_key"), "inputs.pair_key") or "name"
+        device = cls._build_hrv_sources(data.get("device"), "inputs.device")
+        polar = cls._build_hrv_sources(data.get("polar"), "inputs.polar")
+        for side, sources in (("device", device), ("polar", polar)):
+            for index, source in enumerate(sources):
+                if pair_key not in re.compile(source.path_regex).groupindex:
+                    raise ValueError(
+                        f"inputs.{side}[{index}].path_regex 缺少配对捕获组 '{pair_key}'"
+                    )
+        return HrvInputsRule(
+            mode=mode,
+            pair_key=pair_key,
+            category_group=_optional_str(data.get("category_group"), "inputs.category_group"),
+            device=device,
+            polar=polar,
+        )
+
+    @classmethod
+    def _build_hrv_rule(cls, data: Dict[str, Any]) -> HrvRule:
+        inputs = cls._build_hrv_inputs(_as_mapping(data.get("inputs"), "inputs"))
+        raw_criteria = data.get("criteria")
+        if not isinstance(raw_criteria, list) or not raw_criteria:
+            raise ValueError("HRV 规则 'criteria' 必须是非空列表")
+        criteria: List[HrvCriterionRule] = []
+        labels: Set[str] = set()
+        for index, item in enumerate(raw_criteria):
+            if not isinstance(item, dict):
+                raise ValueError(f"criteria[{index}] 必须是映射")
+            try:
+                criterion = HrvCriterionRule(
+                    metric=str(item.get("metric", "")),
+                    op=str(item.get("op", "")),
+                    threshold=float(item["threshold"]),
+                    pass_ratio=float(item.get("pass_ratio", 1.0)),
+                    label=str(item.get("label") or ""),
+                )
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError(f"criteria[{index}] 无效: {exc}") from exc
+            if criterion.label in labels:
+                suffix = 2
+                while f"{criterion.label}#{suffix}" in labels:
+                    suffix += 1
+                criterion = replace(criterion, label=f"{criterion.label}#{suffix}")
+            labels.add(criterion.label)
+            criteria.append(criterion)
+        alignment_data = _as_mapping(data.get("alignment"), "alignment")
+        artifacts_data = _as_mapping(data.get("artifacts"), "artifacts")
+        reports_data = _as_mapping(data.get("reports"), "reports")
+        return HrvRule(
+            inputs=inputs,
+            criteria=criteria,
+            alignment=HrvAlignmentRule(
+                segment_beats=cast(
+                    int,
+                    _optional_int(
+                        alignment_data.get("segment_beats"),
+                        "alignment.segment_beats",
+                        default=50,
+                        minimum=1,
+                    ),
+                ),
+                continuity_penalty=cast(
+                    float,
+                    _optional_float(
+                        alignment_data.get("continuity_penalty"),
+                        "alignment.continuity_penalty",
+                        default=4.0,
+                        minimum=0,
+                    ),
+                ),
+                clean=_optional_bool(alignment_data.get("clean"), "alignment.clean", default=True),
+                trim=_optional_bool(alignment_data.get("trim"), "alignment.trim", default=True),
+                mae_bad_ms=cast(
+                    float,
+                    _optional_float(
+                        alignment_data.get("mae_bad_ms"),
+                        "alignment.mae_bad_ms",
+                        default=22.0,
+                        minimum=0,
+                    ),
+                ),
+                lag_range=cast(
+                    int,
+                    _optional_int(
+                        alignment_data.get("lag_range"),
+                        "alignment.lag_range",
+                        default=150,
+                        minimum=1,
+                    ),
+                ),
+            ),
+            artifacts=HrvArtifactsRule(
+                enabled=_optional_bool(
+                    artifacts_data.get("enabled"), "artifacts.enabled", default=True
+                ),
+                residual_ms=cast(
+                    float,
+                    _optional_float(
+                        artifacts_data.get("residual_ms"),
+                        "artifacts.residual_ms",
+                        default=40.0,
+                        minimum=0,
+                    ),
+                ),
+                use_residual=_optional_bool(
+                    artifacts_data.get("use_residual"), "artifacts.use_residual", default=True
+                ),
+                use_missed=_optional_bool(
+                    artifacts_data.get("use_missed"), "artifacts.use_missed", default=True
+                ),
+                use_extra=_optional_bool(
+                    artifacts_data.get("use_extra"), "artifacts.use_extra", default=True
+                ),
+                use_ectopic=_optional_bool(
+                    artifacts_data.get("use_ectopic"), "artifacts.use_ectopic", default=True
+                ),
+            ),
+            reports=HrvReportsRule(
+                xlsx=_optional_bool(reports_data.get("xlsx"), "reports.xlsx", default=True),
+                ppt=_optional_bool(reports_data.get("ppt"), "reports.ppt", default=True),
+                charts=_optional_bool(reports_data.get("charts"), "reports.charts", default=True),
+            ),
+            description=str(data.get("description", "")),
+        )
+
+    @classmethod
     def load_analysis_rule(cls, rule_file: str) -> AnalysisRule:
         rule_path = cls._resolve_rule_path(rule_file, "analysis")
         data = cls._load_yaml(rule_path)
+        hrv = cls._build_hrv_rule(data) if data.get("type") == "hrv" else None
         return AnalysisRule(
             type=data.get("type", "hr"),
             columns=data.get("columns", {}),
@@ -291,11 +616,7 @@ class RuleLoader:
             sampling=data.get("sampling", {}),
             offline=data.get("offline", {}),
             description=data.get("description", ""),
-            inputs=data.get("inputs") or {},
-            criteria=data.get("criteria") or [],
-            alignment=data.get("alignment") or {},
-            artifacts=data.get("artifacts") or {},
-            reports=data.get("reports") or {},
+            hrv=hrv,
         )
 
     @classmethod

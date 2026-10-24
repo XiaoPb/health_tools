@@ -78,6 +78,10 @@ def _validate(request: AnalyzeRequest) -> None:
             raise RequestValidationError("HRV 分析不支持 --offline-result")
         if request.figure_paths:
             raise RequestValidationError("HRV 分析不支持 --figure-dir")
+        if request.chip_name:
+            raise RequestValidationError("HRV 的 chip 来源请在规则中指定 chip 型号，不使用 --chip")
+        if request.sample_rate is not None:
+            raise RequestValidationError("HRV 的采样率请在规则来源中配置，不使用 --sample-rate")
     if request.scene not in {"auto", "static", "dynamic"}:
         raise RequestValidationError("scene 仅支持 auto、static 或 dynamic")
     if request.activity not in {
@@ -1502,24 +1506,15 @@ def _offline_input_view(source: Path, output: Path, vshb_files: Sequence[Path]) 
 
 def _run_hrv_analysis(request: AnalyzeRequest, context: ExecutionContext) -> AnalyzeResult:
     """HRV 分支：读取 RRI 配对、分段对齐、达标判定并生成 xlsx/PPT。"""
-    from health_tools.core.hrv.models import HrvRule
     from health_tools.core.hrv.pipeline import run_hrv_analysis
 
     source = _require_path(request.input_path)
     output = Path(request.output_path)
     rule_name = request.rule_file or "analysis_hrv.yaml"
     rule = _load_rule(RuleLoader.load_analysis_rule, rule_name, "分析")
-    if rule.type != "hrv":
+    if rule.type != "hrv" or rule.hrv is None:
         raise RequestValidationError("HRV 分析需要 type: hrv 的分析规则")
-    try:
-        hrv_rule = HrvRule.from_analysis_rule(
-            rule,
-            chip_name=request.chip_name,
-            sample_rate=request.sample_rate,
-            rule_file=request.rule_file or rule_name,
-        )
-    except ValueError as exc:
-        raise RequestValidationError(f"HRV 规则无效: {exc}") from exc
+    hrv_rule = rule.hrv
 
     request_key = _request_key(request, source)
     core_outputs = [
@@ -1539,10 +1534,8 @@ def _run_hrv_analysis(request: AnalyzeRequest, context: ExecutionContext) -> Ana
             source,
             hrv_rule,
             output,
-            chip_name=request.chip_name,
             report=request.report,
             progress=progress,
-            rule_file=request.rule_file or rule_name,
         )
     except ValueError as exc:
         state.fail("report", exc)

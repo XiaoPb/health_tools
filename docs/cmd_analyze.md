@@ -12,10 +12,10 @@ ghealth_tool analyze -i <输入CSV或结果目录> -o <输出目录> [options]
 | `-o, --output` | 分析输出目录；带状态清单时可断点续跑 |
 | `--type` | `hr`、`spo2`、`other` 或 `hrv`，默认 `hr` |
 | `--rule` | analysis 规则文件；`other` 类型必填；`hrv` 自定义输入声明或达标标准时使用 |
-| `--chip` | 芯片型号；无法从信息行识别时必填；`hrv` 的 `format: chip` 也用它选择默认布局 |
+| `--chip` | 芯片型号；心率/血氧分析使用；`hrv` 的芯片来源在规则中声明 |
 | `--scene` | `auto`、`static`、`dynamic`，默认 `auto` |
 | `--activity` | `auto`、`rest`、`walk`、`run`、`cycle`、`strength`、`interval`、`recovery`、`other`；显式值优先于路径和运动特征 |
-| `--sample-rate` | 覆盖采样率 Hz；`hrv` 分离输入未声明单侧采样率时作为默认值 |
+| `--sample-rate` | 覆盖采样率 Hz；`hrv` 的采样率在规则来源中声明 |
 | `--ref-column` | 覆盖参考值列 |
 | `--pred-column` | 覆盖算法结果列 |
 | `--timestamp-column` | 指定时间戳列 |
@@ -56,23 +56,48 @@ ghealth_tool analyze -i data/ -o hrv_out/ --type hrv
 ghealth_tool analyze -i data/ -o hrv_out/ --type hrv --rule custom_hrv.yaml
 ```
 
-默认规则 `rules/analysis/analysis_hrv.yaml` 读取 `--input` 目录下匹配 `**/*_prealigned.csv` 的预对齐 CSV，每个文件包含 `device` 和 `polar_raw` 列。设备与 Polar 分开时，自定义 analysis 规则使用 `inputs.mode: separate` 和 `pairs` 声明。支持三种形态：
+默认规则 `rules/analysis/analysis_hrv.yaml` 用 `path_regex: '(?P<name>[^/]+)_prealigned\.csv'` 读取 `--input` 下的预对齐 CSV，每个文件包含 `device` 和 `polar_raw` 列。文件发现只依赖规则中的路径正则，不写死文件名或目录。
 
-1. 预对齐 CSV：一个文件同时包含 Device 与 Polar 的 RRI 列，参考 `data/*_prealigned.csv`。
-2. 分离 CSV / 芯片帧流：`device.format: csv` 用 `rri_name` 指定自定义 RRI 列；或 `format: chip` 使用芯片规则的 CSV 布局以及 `rri[0..3]`、`rri_valid_num`、`frame_cnt`。`sample_rate` 与 `frame_column` 同时存在时按发布相位过滤，避免同一 RRI 包被重复读取；未显式配置时使用 `--sample-rate` 或芯片默认 25 Hz。
-3. 日志：Device/Polar 任一侧或两侧使用 `format: log`，通过 `regex` 的命名捕获组（`rri_name`，默认 `rri`）提取 RRI；Polar HR txt 使用 `format: polar_txt`。
+设备与 Polar 分开时，规则使用 `inputs.mode: separate`，`device`/`polar` 各自支持单个来源或来源列表；每个来源用 `path_regex` 匹配文件，读取器按 `pair_key` 命名的捕获组配对。列表形式允许同一次分析混用不同类型的设备文件：
 
-`criteria` 配置每条标准的 `metric`、`op`、`threshold` 和 `pass_ratio`（0~1 或 0~100）。默认标准为 MAE<15ms 全部通过、|RMSSD差|≤6ms 通过率≥90%、≤3ms 通过率≥60%。字段、metric 取值和分离输入示例见 [rules.md](rules.md#hrv-分析规则type-hrv)。
+```yaml
+inputs:
+  mode: separate
+  pair_key: pid
+  device:
+    - path_regex: 'device/csv/(?P<pid>[^/]+)/.*\.csv'
+      format: csv
+      rri_name: RRI
+    - path_regex: 'device/chip/(?P<pid>[^/]+)/.*\.csv'
+      format: chip
+      chip: gh3036                 # 芯片解析必须指定型号
+      sample_rate: 25
+      frame_column: frame_cnt
+      rri_name: rri
+  polar:
+    - path_regex: 'polar/(?P<pid>[^/]+)/HR_.*\.txt'
+      format: log
+      parse_rule: polar_hr         # 复用 rules/parse/polar_hr.yaml
+      rri_column: rr
+      contact_column: sc
+      contact_values: ["1"]
+```
+
+- `format: csv`：`rri_name` 指定自定义 CSV 的 RRI 列；`delimiter`/`encoding`/`header_row` 可覆盖默认 CSV 布局。
+- `format: chip`：必须指定 `chip` 型号并加载 `rules/chip/<chip>.yaml`；`rri` 段提供帧流列、有效拍数列、帧号列和默认采样率。`sample_rate` 与 `frame_column` 同时存在时按发布相位过滤，避免同一 RRI 包被重复读取。
+- `format: log`：必须提供 `parse_rule` 或 `regex` + `columns`，并用 `rri_column` 指定解析结果中的 RRI 列；`contact_column`/`contact_values` 可过滤接触失败拍。
+
+字段、metric 取值和完整示例见 [rules.md](rules.md#hrv-分析规则type-hrv)。`criteria` 配置每条标准的 `metric`、`op`、`threshold` 和 `pass_ratio`（0~1 或 0~100）。默认标准为 MAE<15ms 全部通过、|RMSSD差|≤6ms 通过率≥90%、≤3ms 通过率≥60%。
 
 输出：
 
 - `hrv_summary.json` / `hrv_summary.csv`：逐记录指标与达标状态。
 - `hrv_result.xlsx`：简表、详细、说明三个 sheet。
-- `analysis_report.pptx`：封面 -> 结果简表与达标状态 -> 方法与口径 -> 每页两条记录对照 -> 结束页。
+- `analysis_report.pptx`：复用现有 `analysis_report.pptx` 模板，页序为封面 -> 结果简表与达标状态 -> 方法与口径 -> 配对明细 -> 结束页。
 - `analysis_report.md`：Markdown 摘要（`--report markdown/all`）。
 - `figures/hrv/`：分段对齐、剔除前后和按文件汇总图。
 
-HRV 不使用 `--check-report`、`--offline-result`、`--figure-dir` 或 `--fast-report`，传入会直接报错。`--report` 仍控制 Markdown/PPT 输出。
+HRV 不使用 `--check-report`、`--offline-result`、`--figure-dir` 或 `--fast-report`；`--chip` 和 `--sample-rate` 也不适用于 HRV，芯片型号与采样率必须在规则的输入来源中声明。`--report` 仍控制 Markdown/PPT 输出。
 
 ## 处理阶段
 

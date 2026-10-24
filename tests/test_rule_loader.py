@@ -64,7 +64,7 @@ def test_load_analysis_rule_preserves_hrv_sections(tmp_path):
         "description: HRV\n"
         "inputs:\n"
         "  mode: prealigned\n"
-        "  glob: '**/*_prealigned.csv'\n"
+        "  path_regex: '(?P<name>[^/]+)_prealigned\\.csv'\n"
         "  device_column: device\n"
         "  polar_column: polar_raw\n"
         "criteria:\n"
@@ -78,11 +78,13 @@ def test_load_analysis_rule_preserves_hrv_sections(tmp_path):
     rule = RuleLoader.load_analysis_rule(str(rule_file))
 
     assert rule.type == "hrv"
-    assert rule.inputs["mode"] == "prealigned"
-    assert rule.criteria[0]["metric"] == "mae"
-    assert rule.alignment == {"segment_beats": 50, "clean": True}
-    assert rule.artifacts == {"enabled": True, "residual_ms": 40}
-    assert rule.reports == {"xlsx": True, "ppt": True, "charts": True}
+    assert rule.hrv is not None
+    assert rule.hrv.inputs.mode == "prealigned"
+    assert rule.hrv.criteria[0].metric == "mae"
+    assert rule.hrv.alignment.segment_beats == 50
+    assert rule.hrv.alignment.clean is True
+    assert rule.hrv.artifacts.enabled is True
+    assert rule.hrv.reports.xlsx is True
 
 
 def test_load_convert_rule_with_null_split_loads_empty_dict(tmp_path):

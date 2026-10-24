@@ -633,20 +633,21 @@ def _hrv_rule() -> dict:
         "description": "HRV",
         "inputs": {
             "mode": "separate",
-            "pairs": [
+            "pair_key": "pid",
+            "device": [
                 {
-                    "name": "坐_1",
-                    "device": {
-                        "format": "log",
-                        "path": "d.log",
-                        "rri_name": "rri",
-                        "regex": r"RR=(?P<rri>\d+)",
-                    },
-                    "polar": {
-                        "format": "csv",
-                        "path": "p.csv",
-                        "rri_name": "RR",
-                    },
+                    "path_regex": r"device/(?P<pid>[^/]+)/.*\.csv",
+                    "format": "csv",
+                    "rri_name": "RRI",
+                }
+            ],
+            "polar": [
+                {
+                    "path_regex": r"polar/(?P<pid>[^/]+)\.log",
+                    "format": "log",
+                    "regex": r"RR=(?P<rr>\d+)",
+                    "columns": ["rr"],
+                    "rri_column": "rr",
                 }
             ],
         },
@@ -664,18 +665,20 @@ def test_validate_hrv_analysis_rule_accepts_complete_rule():
     assert RuleValidator.validate(_hrv_rule(), rule_type="analysis") == []
 
 
-def test_validate_hrv_analysis_rule_rejects_missing_pairs():
+def test_validate_hrv_analysis_rule_rejects_missing_sources():
     rule = _hrv_rule()
-    rule["inputs"] = {"mode": "separate"}
+    rule["inputs"] = {"mode": "separate", "pair_key": "pid"}
     errors = RuleValidator.validate(rule, rule_type="analysis")
-    assert any("inputs.pairs 必须是非空列表" in error for error in errors)
+    assert any("inputs.device 必须是映射或非空列表" in error for error in errors)
+    assert any("inputs.polar 必须是映射或非空列表" in error for error in errors)
 
 
-def test_validate_hrv_analysis_rule_rejects_log_without_named_group():
+def test_validate_hrv_analysis_rule_rejects_log_group_mismatch():
     rule = _hrv_rule()
-    rule["inputs"]["pairs"][0]["device"]["regex"] = r"RR=(\d+)"
+    rule["inputs"]["polar"][0]["regex"] = r"RR=(\d+),MS=(\d+)"
+    rule["inputs"]["polar"][0]["columns"] = ["rr"]
     errors = RuleValidator.validate(rule, rule_type="analysis")
-    assert any("缺少命名捕获组" in error for error in errors)
+    assert any("捕获组数量" in error for error in errors)
 
 
 def test_validate_hrv_analysis_rule_rejects_bad_metric_and_ratio():
@@ -687,8 +690,23 @@ def test_validate_hrv_analysis_rule_rejects_bad_metric_and_ratio():
     assert any("criteria[1].pass_ratio" in error for error in errors)
 
 
-def test_validate_hrv_analysis_rule_rejects_missing_prealigned_column():
+def test_validate_hrv_analysis_rule_rejects_missing_prealigned_regex():
     rule = _hrv_rule()
-    rule["inputs"] = {"mode": "prealigned", "glob": "**/*.csv", "polar_column": "polar"}
+    rule["inputs"] = {"mode": "prealigned", "polar_column": "polar"}
     errors = RuleValidator.validate(rule, rule_type="analysis")
+    assert any("inputs.path_regex" in error for error in errors)
     assert any("inputs.device_column" in error for error in errors)
+
+
+def test_validate_hrv_analysis_rule_requires_chip_model():
+    rule = _hrv_rule()
+    rule["inputs"]["device"] = [
+        {
+            "path_regex": r"device/(?P<pid>[^/]+)/.*\.csv",
+            "format": "chip",
+            "rri_name": "rri",
+            "frame_column": "frame_cnt",
+        }
+    ]
+    errors = RuleValidator.validate(rule, rule_type="analysis")
+    assert any("chip 是 chip 格式的必填项" in error for error in errors)

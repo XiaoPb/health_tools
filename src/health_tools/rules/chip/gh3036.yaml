@@ -129,3 +129,12 @@ chip_info:
     unit: "pA"
     desc: "光电流值"
 
+
+rri:
+  header_row: 1
+  data_start_row: 2
+  delimiter: ","
+  columns: ["rri[0]", "rri[1]", "rri[2]", "rri[3]"]
+  valid_column: rri_valid_num
+  frame_column: frame_cnt
+  sample_rate: 25

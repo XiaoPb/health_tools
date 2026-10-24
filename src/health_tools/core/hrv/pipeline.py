@@ -10,6 +10,8 @@ from typing import Callable, List, Optional, Sequence
 
 import numpy as np
 
+from health_tools.models.rules import HrvRule
+
 from .alignment import group_metrics, segment_align
 from .artifacts import remove_mismatched
 from .charts import (
@@ -17,12 +19,8 @@ from .charts import (
     plot_aligned_result,
     plot_segmented_alignment,
 )
-from .inputs import (
-    HrvPairInput,
-    discover_hrv_inputs,
-    load_pair_sequences,
-)
-from .models import HrvRecord, HrvRule, HrvSummary
+from .inputs import discover_hrv_inputs, load_pair_sequences
+from .models import HrvRecord, HrvSummary
 from .report_md import write_hrv_markdown
 from .report_ppt import generate_hrv_report
 from .report_xlsx import export_hrv_xlsx
@@ -106,7 +104,8 @@ def process_pair(
         kinds=removed["kinds"],
     )
     record.criterion_pass = {
-        criterion.label: criterion.passed(record) for criterion in rule.criteria
+        criterion.label: criterion.matches(record.metric(criterion.metric))
+        for criterion in rule.criteria
     }
     record.overall_pass = all(record.criterion_pass.values())
     return record
@@ -117,10 +116,8 @@ def run_hrv_analysis(
     rule: HrvRule,
     output: Path,
     *,
-    chip_name: Optional[str] = None,
     report: str = "all",
     progress: Optional[ProgressCallback] = None,
-    rule_file: str = "",
 ) -> HrvRunResult:
     """执行完整 HRV 分析并写出 CSV/JSON/xlsx/PPT。"""
     source = Path(source)
@@ -134,7 +131,7 @@ def run_hrv_analysis(
         if progress:
             progress(f"分析 {item.name}", index - 1, total)
         try:
-            device, polar, warnings = load_pair_sequences(item, chip_name=chip_name)
+            device, polar, warnings = load_pair_sequences(item)
             record = process_pair(
                 item.name,
                 item.category,
@@ -177,11 +174,9 @@ def run_hrv_analysis(
     if rule.reports.xlsx:
         xlsx_path = export_hrv_xlsx(summary, output / "hrv_result.xlsx")
     if report in {"pptx", "all"} and rule.reports.ppt:
-        template = _resolve_template(rule, rule_file)
         ppt_path = generate_hrv_report(
             summary,
             output / "analysis_report.pptx",
-            template_path=template,
             segment_beats=rule.alignment.segment_beats,
             residual_ms=rule.artifacts.residual_ms,
         )
@@ -285,17 +280,3 @@ def _write_summary_csv(summary: HrvSummary, path: Path) -> Path:
                 ]
             )
     return path
-
-
-def _resolve_template(rule: HrvRule, rule_file: str) -> Optional[Path]:
-    if not rule.reports.ppt_template:
-        return None
-    template = Path(rule.reports.ppt_template)
-    if not template.is_absolute() and rule_file:
-        template = Path(rule_file).parent / template
-    return template
-
-
-def load_inputs_preview(source: Path, rule: HrvRule) -> List[HrvPairInput]:
-    """只发现输入、不读取序列，便于 CLI 预检和测试。"""
-    return discover_hrv_inputs(source, rule.inputs)

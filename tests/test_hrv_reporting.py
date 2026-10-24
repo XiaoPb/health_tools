@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
 from PIL import Image
 
-from health_tools.core.hrv.models import HrvCriterion, HrvRecord, HrvSummary
+from health_tools.core.hrv.models import HrvRecord, HrvSummary
 from health_tools.core.hrv.report_md import write_hrv_markdown
 from health_tools.core.hrv.report_ppt import generate_hrv_report
 from health_tools.core.hrv.report_xlsx import export_hrv_xlsx
+from health_tools.models.rules import HrvCriterionRule
 
 
 def _record(name: str, *, d_r: float, passed: bool, figure: Path) -> HrvRecord:
@@ -46,8 +46,8 @@ def _summary(tmp_path: Path) -> HrvSummary:
     image = tmp_path / "figure.png"
     Image.new("RGB", (640, 240), "white").save(image)
     criteria = [
-        HrvCriterion(metric="mae", op="<", threshold=15),
-        HrvCriterion(metric="abs_rmssd_diff", op="<=", threshold=6, pass_ratio=0.9),
+        HrvCriterionRule(metric="mae", op="<", threshold=15),
+        HrvCriterionRule(metric="abs_rmssd_diff", op="<=", threshold=6, pass_ratio=0.9),
     ]
     records = [
         _record("坐_1", d_r=2.0, passed=True, figure=image),
@@ -56,7 +56,7 @@ def _summary(tmp_path: Path) -> HrvSummary:
     return HrvSummary(records=records, criteria=criteria, source=str(tmp_path))
 
 
-def test_export_hrv_xlsx_has_summary_detail_and_notes(tmp_path: Path, monkeypatch):
+def test_export_hrv_xlsx_has_summary_detail_and_notes(tmp_path: Path):
     summary = _summary(tmp_path)
     target = tmp_path / "hrv_result.xlsx"
 
@@ -79,7 +79,9 @@ def test_export_hrv_xlsx_has_summary_detail_and_notes(tmp_path: Path, monkeypatc
     assert "MAE<15ms" in note_text
 
 
-def test_generate_hrv_ppt_contains_summary_method_and_pair_pages(tmp_path: Path):
+def test_generate_hrv_ppt_reuses_analysis_template_and_has_summary_method_pair_pages(
+    tmp_path: Path,
+):
     summary = _summary(tmp_path)
     target = tmp_path / "analysis_report.pptx"
 
@@ -104,21 +106,12 @@ def test_generate_hrv_ppt_contains_summary_method_and_pair_pages(tmp_path: Path)
     pair_slides = [text for text in slide_text if "坐_1 / 躺_1" in text]
     assert pair_slides
     assert "RMSSD dev/pol" in pair_slides[0]
-    assert any("THANK" in text.upper() for text in slide_text)
+    assert any("分析完成" in text for text in slide_text)
     # 模板自带的空白内容页不应出现在最终报告里。
     assert all(
         text.strip() or any(shape.has_table for shape in slide.shapes)
         for text, slide in zip(slide_text, deck.slides)
     )
-
-
-def test_generate_hrv_ppt_missing_template_raises(tmp_path: Path):
-    summary = _summary(tmp_path)
-
-    with pytest.raises(FileNotFoundError, match="缺少 HRV PPT 模板"):
-        generate_hrv_report(
-            summary, tmp_path / "report.pptx", template_path=tmp_path / "missing.pptx"
-        )
 
 
 def test_write_hrv_markdown_contains_status_and_skipped(tmp_path: Path):

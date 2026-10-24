@@ -55,15 +55,18 @@ def test_analyze_hrv_prealigned_generates_reports(tmp_path: Path):
     assert all(record["overall_pass"] for record in summary["records"])
 
 
-def test_analyze_hrv_separate_rule(tmp_path: Path):
+def test_analyze_hrv_separate_rule_with_path_regex(tmp_path: Path):
     values = _rr()
     data = tmp_path / "data"
-    data.mkdir()
-    with (data / "device.csv").open("w", newline="", encoding="utf-8") as handle:
+    (data / "device" / "坐_1").mkdir(parents=True)
+    with (data / "device" / "坐_1" / "device.csv").open(
+        "w", newline="", encoding="utf-8"
+    ) as handle:
         writer = csv.writer(handle)
         writer.writerow(["RRI"])
         writer.writerows([[f"{value:.3f}"] for value in values])
-    (data / "polar.log").write_text(
+    (data / "polar").mkdir()
+    (data / "polar" / "坐_1.log").write_text(
         "".join(f"RR: {value:.3f}\n" for value in values), encoding="utf-8"
     )
     rule = tmp_path / "hrv.yaml"
@@ -73,10 +76,17 @@ version: "1.0"
 type: hrv
 inputs:
   mode: separate
-  pairs:
-    - name: 坐_1
-      device: {format: csv, path: device.csv, rri_name: RRI}
-      polar: {format: log, path: polar.log, rri_name: rri, regex: 'RR: (?P<rri>[0-9.]+)'}
+  pair_key: pid
+  device:
+    path_regex: 'device/(?P<pid>[^/]+)/.*\\.csv'
+    format: csv
+    rri_name: RRI
+  polar:
+    path_regex: 'polar/(?P<pid>[^/]+)\\.log'
+    format: log
+    regex: 'RR: (?P<rr>[0-9.]+)'
+    columns: [rr]
+    rri_column: rr
 alignment: {segment_beats: 50}
 criteria:
   - {metric: mae, op: "<", threshold: 15, pass_ratio: 1.0}
@@ -114,6 +124,16 @@ def test_hrv_rejects_incompatible_reuse_options(tmp_path: Path):
                 check_report_path=tmp_path / "check.csv",
             )
         )
+
+
+def test_hrv_rejects_chip_and_sample_rate_cli_overrides(tmp_path: Path):
+    data = tmp_path / "data"
+    _write_prealigned(data, "坐_1", _rr())
+
+    with pytest.raises(RequestValidationError, match="不使用 --chip"):
+        run_analyze(AnalyzeRequest(data, tmp_path / "out", analysis_type="hrv", chip_name="gh3036"))
+    with pytest.raises(RequestValidationError, match="不使用 --sample-rate"):
+        run_analyze(AnalyzeRequest(data, tmp_path / "out2", analysis_type="hrv", sample_rate=25))
 
 
 def test_hrv_rejects_non_hrv_rule(tmp_path: Path):

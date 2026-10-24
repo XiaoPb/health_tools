@@ -872,7 +872,7 @@ class RuleValidator:
             errors.append("[严格模式] 缺少 'description' 字段")
         return errors
 
-    HRV_SOURCE_FORMATS = {"csv", "chip", "polar_txt", "log"}
+    HRV_SOURCE_FORMATS = {"csv", "chip", "log"}
     HRV_METRICS = {
         "mae",
         "abs_rmssd_diff",
@@ -900,43 +900,50 @@ class RuleValidator:
             if mode not in {"prealigned", "separate"}:
                 errors.append("inputs.mode 必须是 prealigned 或 separate")
             if mode == "prealigned":
-                glob_value = inputs.get("glob", "**/*_prealigned.csv")
-                if not isinstance(glob_value, str) or not glob_value.strip():
-                    errors.append("inputs.glob 必须是非空字符串")
-                for key in ("device_column", "polar_column", "polar_base_column", "name_suffix"):
-                    if key in inputs and not isinstance(inputs[key], str):
-                        errors.append(f"inputs.{key} 必须是字符串")
+                path_regex = inputs.get("path_regex")
+                name_group = inputs.get("name_group", "name")
+                if not isinstance(path_regex, str) or not path_regex.strip():
+                    errors.append("inputs.path_regex 必须是非空字符串")
+                else:
+                    try:
+                        compiled = re.compile(path_regex)
+                    except re.error as exc:
+                        errors.append(f"inputs.path_regex 正则错误: {exc}")
+                    else:
+                        if isinstance(name_group, str) and name_group not in compiled.groupindex:
+                            errors.append(f"inputs.path_regex 缺少命名捕获组 '{name_group}'")
                 for key in ("device_column", "polar_column"):
                     if not isinstance(inputs.get(key), str) or not inputs.get(key, "").strip():
                         errors.append(f"inputs.{key} 必须是非空字符串")
                 if "use_polar_base" in inputs and not isinstance(inputs["use_polar_base"], bool):
                     errors.append("inputs.use_polar_base 必须是布尔值")
             else:
-                pairs = inputs.get("pairs")
-                if not isinstance(pairs, list) or not pairs:
-                    errors.append("inputs.pairs 必须是非空列表")
-                else:
-                    names = set()
-                    for index, pair in enumerate(pairs):
-                        prefix = f"inputs.pairs[{index}]"
-                        if not isinstance(pair, dict):
+                pair_key = inputs.get("pair_key", "name")
+                if not isinstance(pair_key, str) or not pair_key.strip():
+                    errors.append("inputs.pair_key 必须是非空字符串")
+                for side in ("device", "polar"):
+                    raw = inputs.get(side)
+                    if isinstance(raw, dict):
+                        items = [raw]
+                    elif isinstance(raw, list) and raw:
+                        items = raw
+                    else:
+                        errors.append(f"inputs.{side} 必须是映射或非空列表")
+                        continue
+                    for index, spec in enumerate(items):
+                        prefix = f"inputs.{side}[{index}]"
+                        if not isinstance(spec, dict):
                             errors.append(f"{prefix} 必须是映射")
                             continue
-                        name = pair.get("name")
-                        if not isinstance(name, str) or not name.strip():
-                            errors.append(f"{prefix}.name 必须是非空字符串")
-                        elif name in names:
-                            errors.append(f"{prefix}.name 重复: {name}")
-                        else:
-                            names.add(name)
-                        for side in ("device", "polar"):
-                            spec = pair.get(side)
-                            if not isinstance(spec, dict):
-                                errors.append(f"{prefix}.{side} 必须是映射")
+                        errors.extend(RuleValidator._validate_hrv_source(spec, prefix))
+                        path_regex = spec.get("path_regex")
+                        if isinstance(path_regex, str):
+                            try:
+                                compiled = re.compile(path_regex)
+                            except re.error:
                                 continue
-                            errors.extend(
-                                RuleValidator._validate_hrv_source(spec, f"{prefix}.{side}")
-                            )
+                            if isinstance(pair_key, str) and pair_key not in compiled.groupindex:
+                                errors.append(f"{prefix}.path_regex 缺少配对捕获组 '{pair_key}'")
 
         criteria = rule.get("criteria")
         if not isinstance(criteria, list) or not criteria:
@@ -1025,9 +1032,6 @@ class RuleValidator:
                 for key in ("xlsx", "ppt", "charts"):
                     if key in reports and not isinstance(reports[key], bool):
                         errors.append(f"reports.{key} 必须是布尔值")
-                template = reports.get("ppt_template")
-                if template is not None and (not isinstance(template, str) or not template.strip()):
-                    errors.append("reports.ppt_template 必须是非空字符串或 null")
 
         if strict and "description" not in rule:
             errors.append("[严格模式] 缺少 'description' 字段")
@@ -1042,15 +1046,25 @@ class RuleValidator:
             errors.append(
                 f"{prefix}.format 仅支持: " + ", ".join(sorted(RuleValidator.HRV_SOURCE_FORMATS))
             )
-        path = spec.get("path")
-        glob_value = spec.get("glob")
-        if path is None and glob_value is None:
-            errors.append(f"{prefix} 必须提供 path 或 glob")
-        for key in ("path", "glob"):
-            value = spec.get(key)
-            if value is not None and (not isinstance(value, str) or not value.strip()):
-                errors.append(f"{prefix}.{key} 必须是非空字符串")
-        for key in ("delimiter", "encoding", "rri_name", "valid_column", "frame_column", "chip"):
+        path_regex = spec.get("path_regex")
+        if not isinstance(path_regex, str) or not path_regex.strip():
+            errors.append(f"{prefix}.path_regex 必须是非空字符串")
+        else:
+            try:
+                re.compile(path_regex)
+            except re.error as exc:
+                errors.append(f"{prefix}.path_regex 正则错误: {exc}")
+        for key in (
+            "chip",
+            "rri_name",
+            "valid_column",
+            "frame_column",
+            "rri_column",
+            "parse_rule",
+            "delimiter",
+            "encoding",
+            "contact_column",
+        ):
             value = spec.get(key)
             if value is not None and (not isinstance(value, str) or not value.strip()):
                 errors.append(f"{prefix}.{key} 必须是非空字符串")
@@ -1060,6 +1074,18 @@ class RuleValidator:
                 errors.append(f"{prefix}.rri_columns 必须是非空列表")
             elif any(not isinstance(item, str) or not item.strip() for item in rri_columns):
                 errors.append(f"{prefix}.rri_columns 只能包含非空字符串")
+        columns = spec.get("columns")
+        if columns is not None:
+            if not isinstance(columns, list) or not columns:
+                errors.append(f"{prefix}.columns 必须是非空列表")
+            elif any(not isinstance(item, str) or not item.strip() for item in columns):
+                errors.append(f"{prefix}.columns 只能包含非空字符串")
+        contact_values = spec.get("contact_values")
+        if contact_values is not None:
+            if not isinstance(contact_values, list) or any(
+                not isinstance(item, str) for item in contact_values
+            ):
+                errors.append(f"{prefix}.contact_values 必须是字符串列表")
         sample_rate = spec.get("sample_rate")
         if sample_rate is not None:
             if (
@@ -1074,24 +1100,33 @@ class RuleValidator:
             not isinstance(phase, int) or isinstance(phase, bool) or phase < 0
         ):
             errors.append(f"{prefix}.phase 必须是非负整数")
-        header_row = spec.get("header_row")
-        if header_row is not None and (
-            not isinstance(header_row, int) or isinstance(header_row, bool) or header_row < 1
-        ):
-            errors.append(f"{prefix}.header_row 必须是正整数")
-        regex = spec.get("regex")
-        if source_format == "log":
-            if not isinstance(regex, str) or not regex.strip():
-                errors.append(f"{prefix}.regex 是 log 格式的必填项")
-            else:
-                try:
-                    compiled = re.compile(regex)
-                except re.error as exc:
-                    errors.append(f"{prefix}.regex 正则错误: {exc}")
-                else:
-                    rri_name = spec.get("rri_name", "rri")
-                    if isinstance(rri_name, str) and rri_name not in compiled.groupindex:
-                        errors.append(f"{prefix}.regex 缺少命名捕获组 '{rri_name}'")
+        if phase is not None and sample_rate is None:
+            errors.append(f"{prefix}.phase 需要同时配置 sample_rate")
+        for key in ("header_row", "data_start_row"):
+            value = spec.get(key)
+            if value is not None and (
+                not isinstance(value, int) or isinstance(value, bool) or value < 1
+            ):
+                errors.append(f"{prefix}.{key} 必须是正整数")
+        if source_format == "chip":
+            if not spec.get("chip"):
+                errors.append(f"{prefix}.chip 是 chip 格式的必填项")
+        elif source_format == "csv":
+            if not spec.get("rri_name") and not rri_columns:
+                errors.append(f"{prefix} 必须提供 rri_name 或 rri_columns")
+        elif source_format == "log":
+            parse_rule = spec.get("parse_rule")
+            regex = spec.get("regex")
+            if not parse_rule and not (regex and columns):
+                errors.append(f"{prefix} 的 log 格式必须提供 parse_rule 或 regex+columns")
+            if regex is not None and not parse_rule:
+                errors.extend(
+                    RuleValidator._validate_parse_pattern(
+                        {"regex": regex, "columns": columns}, prefix
+                    )
+                )
+            if not spec.get("rri_column"):
+                errors.append(f"{prefix}.rri_column 是 log 格式的必填项")
         rr_min = spec.get("rr_min_ms")
         rr_max = spec.get("rr_max_ms")
         for key, value in (("rr_min_ms", rr_min), ("rr_max_ms", rr_max)):

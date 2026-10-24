@@ -2,47 +2,49 @@ version: "1.0"
 type: hrv
 description: PPI/HRV 设备与 Polar 分段对齐、伪影剔除与达标分析
 
-# 输入声明。默认读取一个含 device / polar_raw 列的预对齐 CSV 目录
-# （例如 坐_1_prealigned.csv），每条 CSV 视为一条记录。
-# 设备与 Polar 分离时，把 mode 改为 separate，并在 pairs 中逐条声明。
+# 输入声明。默认读取一个含 device / polar_raw 列的预对齐 CSV 目录。
+# path_regex 相对 --input 根目录匹配，用命名捕获组 name 生成记录名。
 inputs:
   mode: prealigned
-  glob: "**/*_prealigned.csv"
-  name_suffix: "_prealigned"
+  path_regex: '(?P<name>[^/]+)_prealigned\.csv'
+  name_group: name
   device_column: device
   polar_column: polar_raw
   polar_base_column: polar_base
   use_polar_base: false
 
-  # mode: separate 示例（设备为芯片帧流，Polar 为 HR_*.txt）：
-  # pairs:
-  #   - name: 坐_1
-  #     device:
-  #       format: chip
-  #       glob: "坐_1/**/*.csv"
-  #       sample_rate: 25
-  #       rri_name: rri
-  #       rri_columns: ["rri[0]", "rri[1]", "rri[2]", "rri[3]"]
-  #       valid_column: rri_valid_num
-  #       frame_column: frame_cnt
-  #     polar:
-  #       format: polar_txt
-  #       glob: "坐_1/SentFiles/HR_*.txt"
+  # mode: separate 示例（设备芯片帧流 + Polar HR txt）：
+  # device/polar 也可写成列表，以在同一次分析中混用多种输入格式。
+  # mode: separate
+  # pair_key: pid
+  # device:
+  #   path_regex: 'device/(?P<pid>[^/]+)/.*\.csv'
+  #   format: chip
+  #   chip: gh3036
+  #   sample_rate: 25
+  #   rri_name: rri
+  #   rri_columns: ["rri[0]", "rri[1]", "rri[2]", "rri[3]"]
+  #   valid_column: rri_valid_num
+  #   frame_column: frame_cnt
+  # polar:
+  #   path_regex: 'polar/(?P<pid>[^/]+)/.*\.txt'
+  #   format: log
+  #   parse_rule: polar_hr
+  #   rri_column: rr
+  #   contact_column: sc
+  #   contact_values: ["1"]
   #
-  # mode: separate 示例（设备自定义 CSV，Polar 为日志正则）：
-  # pairs:
-  #   - name: 坐_2
-  #     device:
-  #       format: csv
-  #       path: "坐_2/device.csv"
-  #       rri_name: RRI
-  #     polar:
-  #       format: log
-  #       path: "polar/坐_2.log"
-  #       rri_name: rri
-  #       regex: 'RR=(?P<rri>\d+)'
-  #       rr_min_ms: 300
-  #       rr_max_ms: 2000
+  # 自定义 CSV + 自定义日志正则：
+  # device:
+  #   path_regex: 'device/(?P<pid>[^/]+)\.csv'
+  #   format: csv
+  #   rri_name: RRI
+  # polar:
+  #   path_regex: 'polar/(?P<pid>[^/]+)\.log'
+  #   format: log
+  #   regex: 'RR=(?P<rr>\d+(?:\.\d+)?)'
+  #   columns: [rr]
+  #   rri_column: rr
 
 alignment:
   segment_beats: 50
@@ -82,4 +84,3 @@ reports:
   xlsx: true
   ppt: true
   charts: true
-  ppt_template: null

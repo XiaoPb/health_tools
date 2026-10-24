@@ -6,15 +6,15 @@ import numpy as np
 import pytest
 
 from health_tools.core.hrv.alignment import segment_align
-from health_tools.core.hrv.models import (
-    HrvAlignmentConfig,
-    HrvArtifactConfig,
-    HrvCriterion,
-    HrvRecord,
-    HrvRule,
-    HrvSummary,
-)
+from health_tools.core.hrv.models import HrvRecord, HrvSummary
 from health_tools.core.hrv.pipeline import process_pair
+from health_tools.models.rules import (
+    HrvAlignmentRule,
+    HrvArtifactsRule,
+    HrvCriterionRule,
+    HrvInputsRule,
+    HrvRule,
+)
 
 
 def _rr(count: int = 200, seed: int = 7) -> np.ndarray:
@@ -25,12 +25,13 @@ def _rr(count: int = 200, seed: int = 7) -> np.ndarray:
 
 def _rule(**kwargs) -> HrvRule:
     return HrvRule(
-        criteria=(
-            HrvCriterion(metric="mae", op="<", threshold=15),
-            HrvCriterion(metric="abs_rmssd_diff", op="<=", threshold=6, pass_ratio=0.9),
-        ),
-        alignment=HrvAlignmentConfig(segment_beats=30, clean=False, trim=False),
-        artifacts=HrvArtifactConfig(residual_ms=40),
+        inputs=HrvInputsRule(mode="prealigned", path_regex=r"(?P<name>[^/]+)_prealigned\.csv"),
+        criteria=[
+            HrvCriterionRule(metric="mae", op="<", threshold=15),
+            HrvCriterionRule(metric="abs_rmssd_diff", op="<=", threshold=6, pass_ratio=0.9),
+        ],
+        alignment=HrvAlignmentRule(segment_beats=30, clean=False, trim=False),
+        artifacts=HrvArtifactsRule(residual_ms=40),
         **kwargs,
     )
 
@@ -74,7 +75,7 @@ def test_process_pair_passes_lenient_criteria():
 def test_process_pair_fails_strict_criteria():
     device = _rr()
     polar = device + 20
-    rule = HrvRule(criteria=(HrvCriterion(metric="mae", op="<", threshold=1),))
+    rule = HrvRule(criteria=[HrvCriterionRule(metric="mae", op="<", threshold=1)])
 
     record = process_pair("坐_1", "坐", device, polar, rule)
 
@@ -122,7 +123,7 @@ def _record(name: str, delta: float) -> HrvRecord:
 def test_criterion_pass_ratio_uses_file_counts():
     records = [_record(f"坐_{index}", 1.0) for index in range(9)]
     records.append(_record("坐_9", 10.0))
-    criterion = HrvCriterion(metric="abs_rmssd_diff", op="<=", threshold=6, pass_ratio=0.9)
+    criterion = HrvCriterionRule(metric="abs_rmssd_diff", op="<=", threshold=6, pass_ratio=0.9)
     summary = HrvSummary(records=records, criteria=[criterion])
 
     assert summary.criterion_passed_count(criterion) == 9
@@ -133,7 +134,7 @@ def test_criterion_pass_ratio_uses_file_counts():
 def test_criterion_pass_ratio_fails_below_target():
     records = [_record(f"坐_{index}", 1.0) for index in range(8)]
     records.extend(_record(f"躺_{index}", 10.0) for index in range(2))
-    criterion = HrvCriterion(metric="abs_rmssd_diff", op="<=", threshold=6, pass_ratio=0.9)
+    criterion = HrvCriterionRule(metric="abs_rmssd_diff", op="<=", threshold=6, pass_ratio=0.9)
     summary = HrvSummary(records=records, criteria=[criterion])
 
     assert not summary.criterion_overall_passed(criterion)
@@ -143,6 +144,6 @@ def test_criterion_pass_ratio_fails_below_target():
 def test_missing_metric_fails_criterion():
     record = _record("坐_1", 1.0)
     record.mae1 = float("nan")
-    criterion = HrvCriterion(metric="mae", op="<", threshold=15)
+    criterion = HrvCriterionRule(metric="mae", op="<", threshold=15)
 
-    assert not criterion.passed(record)
+    assert not criterion.matches(record.metric("mae"))

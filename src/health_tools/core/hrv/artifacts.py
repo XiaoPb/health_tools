@@ -102,66 +102,6 @@ def detect_artifacts(
     return mask, kinds
 
 
-def hrv_artifacts(
-    sequence: Sequence[float],
-    *,
-    use_missed: bool = True,
-    use_extra: bool = True,
-    use_ectopic: bool = True,
-) -> Tuple[np.ndarray, List[str]]:
-    """单序列 HRV 伪影规则，返回 (mask, kinds)。"""
-    values = np.asarray(sequence, dtype=float)
-    n = len(values)
-    mask = np.zeros(n, dtype=bool)
-    kinds: List[str] = [""] * n
-    global_median = float(np.median(values)) if n else 0.0
-
-    def local_med(index: int, exclude_next: bool) -> float:
-        lo = max(0, index - 3)
-        hi = min(n, index + 4)
-        if exclude_next:
-            neighbors = np.concatenate([values[lo:index], values[index + 2 : hi]])
-        else:
-            neighbors = np.concatenate([values[lo:index], values[index + 1 : hi]])
-        return float(np.median(neighbors)) if len(neighbors) else global_median
-
-    if use_missed:
-        for index in range(n):
-            median = local_med(index, False)
-            if values[index] > 1.6 * median:
-                mask[index] = True
-                kinds[index] = f"missed({values[index]:.0f}/med{median:.0f})"
-    if use_extra:
-        for index in range(n - 1):
-            median = local_med(index, True)
-            if (
-                not mask[index]
-                and values[index] < 0.72 * median
-                and values[index + 1] < 0.72 * median
-                and abs(values[index] + values[index + 1] - median) < 0.25 * median
-            ):
-                mask[index] = True
-                mask[index + 1] = True
-                kinds[index] = kinds[index + 1] = (
-                    f"extra({values[index]:.0f}+{values[index + 1]:.0f}~{median:.0f})"
-                )
-    if use_ectopic:
-        differences = np.abs(np.diff(values))
-        for index in range(n):
-            if mask[index]:
-                continue
-            median = local_med(index, False)
-            neighbor_diff = (differences[index - 1] if index > 0 else 0.0) + (
-                differences[index] if index < n - 1 else 0.0
-            )
-            if neighbor_diff > 120 and (
-                values[index] > 1.35 * median or values[index] < 0.65 * median
-            ):
-                mask[index] = True
-                kinds[index] = f"ectopic({values[index]:.0f}/med{median:.0f})"
-    return mask, kinds
-
-
 def remove_mismatched(
     device: Sequence[float],
     polar: Sequence[float],

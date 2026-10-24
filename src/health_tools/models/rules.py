@@ -71,6 +71,7 @@ class ChipRule:
     acc_columns: Dict[str, str] = field(default_factory=dict)
     frame_column: str = ""
     check_columns: Dict[str, List[str]] = field(default_factory=dict)
+    rri: Dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self):
         self.columns = expand_columns(self.columns)
@@ -226,6 +227,181 @@ class EvaluateRule:
         return float(self.anomaly.get("sample_rate", 25))
 
 
+HRV_METRICS = (
+    "mae",
+    "abs_rmssd_diff",
+    "rmssd_device",
+    "rmssd_polar",
+    "mae_before",
+    "abs_rmssd_diff_before",
+    "artifact_ratio",
+    "n",
+)
+HRV_OPERATORS = ("<", "<=", ">", ">=", "==", "!=")
+HRV_SOURCE_FORMATS = ("csv", "chip", "log")
+_HRV_METRIC_LABELS = {
+    "mae": "MAE",
+    "abs_rmssd_diff": "|RMSSD差|",
+    "rmssd_device": "RMSSD_dev",
+    "rmssd_polar": "RMSSD_pol",
+    "mae_before": "MAE剔前",
+    "abs_rmssd_diff_before": "|dR|剔前",
+    "artifact_ratio": "剔除占比",
+    "n": "对齐拍数",
+}
+_HRV_OPERATOR_SYMBOLS = {"<": "<", "<=": "≤", ">": ">", ">=": "≥", "==": "=", "!=": "≠"}
+
+
+@dataclass
+class HrvSourceRule:
+    """HRV 单侧输入声明：路径正则 + 格式 + 取数方式。"""
+
+    format: str = "csv"
+    path_regex: str = ""
+    chip: Optional[str] = None
+    rri_name: Optional[str] = None
+    rri_columns: List[str] = field(default_factory=list)
+    valid_column: Optional[str] = None
+    frame_column: Optional[str] = None
+    sample_rate: Optional[float] = None
+    phase: Optional[int] = None
+    parse_rule: Optional[str] = None
+    regex: Optional[str] = None
+    columns: List[str] = field(default_factory=list)
+    rri_column: Optional[str] = None
+    contact_column: Optional[str] = None
+    contact_values: List[str] = field(default_factory=list)
+    rr_min_ms: float = 300.0
+    rr_max_ms: float = 2000.0
+    delimiter: Optional[str] = None
+    encoding: Optional[str] = None
+    header_row: Optional[int] = None
+    data_start_row: Optional[int] = None
+
+    def __post_init__(self) -> None:
+        self.rri_columns = expand_columns(self.rri_columns)
+        self.columns = expand_columns(self.columns)
+        if self.path_regex:
+            self._compiled_path_regex = re.compile(self.path_regex)
+        if self.regex:
+            self._compiled_regex = re.compile(self.regex)
+
+
+@dataclass
+class HrvInputsRule:
+    """HRV 输入发现与配对声明。"""
+
+    mode: str = "prealigned"
+    path_regex: str = ""
+    name_group: str = "name"
+    category_group: Optional[str] = None
+    pair_key: str = "name"
+    device_column: str = "device"
+    polar_column: str = "polar_raw"
+    polar_base_column: str = "polar_base"
+    use_polar_base: bool = False
+    device: List[HrvSourceRule] = field(default_factory=list)
+    polar: List[HrvSourceRule] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if self.path_regex:
+            self._compiled_path_regex = re.compile(self.path_regex)
+
+
+@dataclass(frozen=True)
+class HrvCriterionRule:
+    """单条 HRV 达标标准。"""
+
+    metric: str
+    op: str
+    threshold: float
+    pass_ratio: float = 1.0
+    label: str = ""
+
+    def __post_init__(self) -> None:
+        if self.metric not in HRV_METRICS:
+            raise ValueError(f"HRV metric 仅支持: {', '.join(HRV_METRICS)}")
+        if self.op not in HRV_OPERATORS:
+            raise ValueError(f"HRV operator 仅支持: {', '.join(HRV_OPERATORS)}")
+        ratio = float(self.pass_ratio)
+        if ratio > 1.0:
+            ratio /= 100.0
+        if not (0.0 <= ratio <= 1.0):
+            raise ValueError("HRV pass_ratio 必须是 0~1 或 0~100 的数值")
+        object.__setattr__(self, "pass_ratio", ratio)
+        if not self.label:
+            metric = _HRV_METRIC_LABELS.get(self.metric, self.metric)
+            operator = _HRV_OPERATOR_SYMBOLS.get(self.op, self.op)
+            unit = "ms" if self.metric in {"mae", "abs_rmssd_diff"} else ""
+            threshold = (
+                str(int(self.threshold))
+                if float(self.threshold).is_integer()
+                else f"{self.threshold:g}"
+            )
+            object.__setattr__(self, "label", f"{metric}{operator}{threshold}{unit}")
+
+    def matches(self, value: Optional[float]) -> bool:
+        if value is None:
+            return False
+        threshold = float(self.threshold)
+        epsilon = 1e-9
+        if self.op == "<":
+            return value < threshold - epsilon
+        if self.op == "<=":
+            return value <= threshold + epsilon
+        if self.op == ">":
+            return value > threshold + epsilon
+        if self.op == ">=":
+            return value >= threshold - epsilon
+        if self.op == "==":
+            return abs(value - threshold) <= epsilon
+        return abs(value - threshold) > epsilon
+
+    def overall_passed(self, passed_count: int, total: int) -> bool:
+        if total <= 0:
+            return False
+        return passed_count / total >= self.pass_ratio - 1e-9
+
+
+@dataclass
+class HrvAlignmentRule:
+    segment_beats: int = 50
+    continuity_penalty: float = 4.0
+    clean: bool = True
+    trim: bool = True
+    mae_bad_ms: float = 22.0
+    lag_range: int = 150
+
+
+@dataclass
+class HrvArtifactsRule:
+    enabled: bool = True
+    residual_ms: float = 40.0
+    use_residual: bool = True
+    use_missed: bool = True
+    use_extra: bool = True
+    use_ectopic: bool = True
+
+
+@dataclass
+class HrvReportsRule:
+    xlsx: bool = True
+    ppt: bool = True
+    charts: bool = True
+
+
+@dataclass
+class HrvRule:
+    """type=hrv 的完整规则。"""
+
+    inputs: HrvInputsRule = field(default_factory=HrvInputsRule)
+    criteria: List[HrvCriterionRule] = field(default_factory=list)
+    alignment: HrvAlignmentRule = field(default_factory=HrvAlignmentRule)
+    artifacts: HrvArtifactsRule = field(default_factory=HrvArtifactsRule)
+    reports: HrvReportsRule = field(default_factory=HrvReportsRule)
+    description: str = ""
+
+
 @dataclass
 class AnalysisRule:
     """受限的数据分析规则，不执行任意表达式。"""
@@ -238,12 +414,8 @@ class AnalysisRule:
     sampling: Dict[str, Any] = field(default_factory=dict)
     offline: Dict[str, Any] = field(default_factory=dict)
     description: str = ""
-    # HRV（type=hrv）专用声明段；其他分析类型保持为空。
-    inputs: Dict[str, Any] = field(default_factory=dict)
-    criteria: List[Dict[str, Any]] = field(default_factory=list)
-    alignment: Dict[str, Any] = field(default_factory=dict)
-    artifacts: Dict[str, Any] = field(default_factory=dict)
-    reports: Dict[str, Any] = field(default_factory=dict)
+    # HRV（type=hrv）专用声明；其他分析类型为 None。
+    hrv: Optional[HrvRule] = None
 
 
 @dataclass(frozen=True)

@@ -65,6 +65,13 @@ columns:                       # 完整列顺序（支持 {start-end} 展开）
   - CH{0-15}
 
 frame_column: FRAME_ID        # 帧号列；未配置时检查器尝试自动识别
+rri:                           # 可选；HRV 芯片帧流布局
+  header_row: 1
+  data_start_row: 2
+  columns: ["rri[0]", "rri[1]", "rri[2]", "rri[3]"]
+  valid_column: rri_valid_num
+  frame_column: frame_cnt
+  sample_rate: 25
 acc_columns:                   # X/Y/Z 三轴列；未配置时检查器尝试自动识别
   x: ACCX
   y: ACCY
@@ -121,6 +128,7 @@ spo_ref_column:                # 血氧参考列（列名: 1-based 列索引）
 | `csv.info` | string | 可选；写入输出 CSV 信息行的固定文本 |
 | `columns` | list | 完整列顺序；转换输出、离线预检和 parse 的 `target_chip` 输出都按此顺序 |
 | `frame_column` | string | 帧号列；未配置时 `check` 尝试自动识别 |
+| `rri` | object | 可选；HRV 芯片帧流布局：`header_row`、`data_start_row`、`delimiter`、`columns`、`valid_column`、`frame_column`、`sample_rate` |
 | `acc_columns` | object | `x`/`y`/`z` 三轴列；未配置时 `check` 尝试自动识别 |
 | `check_columns` | object | `data`、`agc` 等检查专用列组，覆盖自动识别 |
 | `factory_columns` | list | 参与 SNR/CTR/Noise 计算的列 |
@@ -998,8 +1006,8 @@ description: PPI/HRV 分段对齐与达标分析
 
 inputs:
   mode: prealigned
-  glob: "**/*_prealigned.csv"
-  name_suffix: "_prealigned"
+  path_regex: '(?P<name>[^/]+)_prealigned\.csv'
+  name_group: name
   device_column: device
   polar_column: polar_raw
   polar_base_column: polar_base
@@ -1030,77 +1038,65 @@ reports:
   xlsx: true
   ppt: true
   charts: true
-  ppt_template: null
 ```
 
 #### inputs
 
-`mode: prealigned`：每个 CSV 同时包含 Device 与 Polar 列，一条 CSV 视为一条记录。`glob` 相对 `--input` 目录匹配；`name_suffix` 从文件名去掉后作为记录名，名字前缀（`_` 之前）作为分类。
+`mode: prealigned`：`path_regex` 相对 `--input` 根目录匹配文件（统一使用 `/`），`name_group` 指定的命名捕获组作为记录名；未指定 `category_group` 时用记录名 `_` 之前的前缀作为分类。一条匹配文件视为一条记录。
 
-| 键 | 类型 | 说明 |
-|---|---|---|
-| `mode` | string | `prealigned` 或 `separate` |
-| `glob` | string | 预对齐模式的 CSV glob，默认 `**/*_prealigned.csv` |
-| `name_suffix` | string | 预对齐文件名后缀，默认 `_prealigned` |
-| `device_column` | string | Device RRI 列名，默认 `device` |
-| `polar_column` | string | Polar RRI 列名，默认 `polar_raw` |
-| `polar_base_column` | string | 可选 Polar 基线列，默认 `polar_base` |
-| `use_polar_base` | bool | 为 true 时优先使用 `polar_base_column`，缺失则回退 |
-
-`mode: separate`：设备和 Polar 分开存放，用 `pairs` 逐条声明。每条记录必须同时提供 `device` 和 `polar`。
+`mode: separate`：`device` 和 `polar` 分别声明输入；二者都支持单个映射或映射列表。每个来源有自己的 `path_regex`，读取器按 `pair_key`（默认 `name`）指定的命名捕获组把两侧文件配对。列表形式允许在同一次分析中混用 CSV、芯片帧流和日志。
 
 ```yaml
 inputs:
   mode: separate
-  pairs:
-    - name: 坐_1
-      device:
-        format: chip
-        glob: "坐_1/**/*.csv"
-        sample_rate: 25
-        rri_name: rri
-        rri_columns: ["rri[0]", "rri[1]", "rri[2]", "rri[3]"]
-        valid_column: rri_valid_num
-        frame_column: frame_cnt
-      polar:
-        format: polar_txt
-        glob: "坐_1/SentFiles/HR_*.txt"
+  pair_key: pid
 
-    - name: 坐_2
-      device:
-        format: csv
-        path: "坐_2/device.csv"
-        rri_name: RRI
-      polar:
-        format: log
-        path: "坐_2/polar.log"
-        rri_name: rri
-        regex: 'RR=(?P<rri>\d+)'
-        rr_min_ms: 300
-        rr_max_ms: 2000
+  device:
+    - path_regex: 'device/csv/(?P<pid>[^/]+)/.*\.csv'
+      format: csv
+      rri_name: RRI
+    - path_regex: 'device/chip/(?P<pid>[^/]+)/.*\.csv'
+      format: chip
+      chip: gh3036
+      sample_rate: 25
+      frame_column: frame_cnt
+      rri_name: rri
+
+  polar:
+    - path_regex: 'polar/(?P<pid>[^/]+)/HR_.*\.txt'
+      format: log
+      parse_rule: polar_hr
+      rri_column: rr
+      contact_column: sc
+      contact_values: ["1"]
 ```
 
-每个 `device`/`polar` 单侧支持以下字段：
+单侧来源字段：
 
 | 键 | 类型 | 说明 |
 |---|---|---|
-| `format` | string | `csv`、`chip`、`polar_txt` 或 `log` |
-| `path` | string | 相对 `--input` 的文件路径；与 `glob` 二选一 |
-| `glob` | string | 相对 `--input` 的 glob，必须恰好匹配一个文件 |
-| `rri_name` | string | CSV 列名；log 的命名捕获组；chip 的逻辑名，默认 `rri` |
-| `rri_columns` | list | chip 多列 RRI 列名；默认 `rri[0]`…`rri[3]` |
-| `valid_column` | string | chip 有效拍数列，默认 `rri_valid_num` |
-| `frame_column` | string | 帧号列，默认 `frame_cnt` |
-| `sample_rate` | number | 芯片发布采样率；设置后按发布相位过滤重复帧 |
-| `phase` | int | 发布相位；不填时从 RRI 包变化自动推断 |
-| `chip` | string | chip 布局名；不填时使用 `--chip` |
-| `regex` | string | log 格式必填，必须包含 `rri_name` 指定的命名捕获组 |
+| `path_regex` | string | 必填，相对 `--input` 的路径正则；必须包含 `pair_key`/`name_group` |
+| `format` | string | `csv`、`chip` 或 `log` |
+| `chip` | string | `format: chip` 必填，指定芯片型号并加载 `rules/chip/<chip>.yaml` |
+| `rri_name` | string | CSV 列名；chip 的名称前缀，找不到同名列时会尝试展开 `rri[0]`… |
+| `rri_columns` | list | 多列 RRI；支持 `{0-3}` 展开，优先于 `rri_name` |
+| `valid_column` | string | 有效拍数列；chip 默认取芯片规则 `rri.valid_column` |
+| `frame_column` | string | 帧号列；chip 默认取芯片规则 `rri.frame_column` |
+| `sample_rate` | number | 芯片发布采样率；与 `frame_column` 一起按发布相位过滤 |
+| `phase` | int | 发布相位；不填时自动推断，需要 `sample_rate` |
+| `parse_rule` | string | log 格式引用的 `rules/parse/<name>.yaml` 规则 |
+| `regex` / `columns` | string / list | log 格式的内联正则与列名；与 `parse_rule` 二选一 |
+| `rri_column` | string | log 解析结果中作为 RRI 的列名，log 格式必填 |
+| `contact_column` / `contact_values` | string / list | log 接触质量过滤；例如 Polar 的 `sc` 只保留 `1` |
 | `rr_min_ms` / `rr_max_ms` | number | RRI 有效范围，默认 300 / 2000 ms |
-| `contact_filter` | bool | `polar_txt` 是否要求 SC=1，默认 true |
-| `delimiter` / `encoding` | string | CSV 分隔符与编码 |
-| `header_row` | int | 可选，覆盖 chip 规则或默认表头行号（1-based） |
+| `delimiter` / `encoding` | string | 自定义 CSV 分隔符与编码 |
+| `header_row` / `data_start_row` | int | 自定义 CSV 行号；chip 来源默认使用芯片规则的 `rri` 配置 |
 
-`format: chip` 使用芯片规则的 CSV 行号、分隔符和编码（未指定 `chip` 时按默认 25 Hz、首行为表头）。`sample_rate` 与 `frame_column` 同时存在时，读取器按 `frame % sample_rate` 过滤，只保留每个 RRI 包首次发布的帧，避免同一个数据被重复使用。`format: log` 每行可匹配多个 RRI；`format: polar_txt` 解析 `HR, RR, MS, SC` 四列。
+`format: chip` 使用芯片规则 `rri` 段提供的帧流布局（列、有效拍数列、帧号列、采样率）。`rules/chip/gh3036.yaml`、`gh3220.yaml` 和 `gh3036_evk.yaml` 已提供默认 `rri` 声明，可在来源中覆盖。芯片规则本身没有 `rri` 时，来源至少应提供 `rri_columns`、`frame_column` 和 `sample_rate`。
+
+`format: log` 复用工具现有的 `core.parser.LogParser`。内置 `rules/parse/polar_hr.yaml` 可直接解析 Polar `HR_*.txt` 的 `HR, RR, MS, SC` 四列；自定义日志用 `regex` + `columns` 声明捕获组。
+
+读取 CSV/芯片文件统一复用 `utils.csv_handler`，解析日志统一复用 `core.parser` 和 parse 规则；路径发现只使用 `path_regex`，不写死文件名。
 
 #### alignment / artifacts
 
@@ -1135,9 +1131,8 @@ inputs:
 | 键 | 默认 | 说明 |
 |---|---:|---|
 | `xlsx` | true | 生成 `hrv_result.xlsx`（简表/详细/说明） |
-| `ppt` | true | 生成 `analysis_report.pptx` |
+| `ppt` | true | 生成 `analysis_report.pptx`，复用现有模板 |
 | `charts` | true | 生成 `figures/hrv/` 下的对齐、剔除和汇总图 |
-| `ppt_template` | null | 自定义 HRV PPT 模板；相对路径按规则文件目录解析 |
 
 HRV 输出还包括 `hrv_summary.json` 和 `hrv_summary.csv`。`--report markdown` 时只生成 Markdown，不生成 PPT。
 

@@ -7,7 +7,7 @@ interpolate 伪影清洗，再以固定拍数分段搜索局部 lag，跨段用�
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -26,16 +26,6 @@ def rmssd(values: Sequence[float]) -> float:
     if len(array) < 2:
         return float("nan")
     return float(np.sqrt(np.mean(np.diff(array) ** 2)))
-
-
-def local_median(sequence: Sequence[float], index: int, window: int = 3) -> float:
-    """局部中位数，排除 index 自身。"""
-    values = np.asarray(sequence, dtype=float)
-    n = len(values)
-    lo = max(0, index - window)
-    hi = min(n, index + window + 1)
-    neighbors = np.concatenate([values[lo:index], values[index + 1 : hi]])
-    return float(np.median(neighbors)) if len(neighbors) else float("nan")
 
 
 def _dp_seg_align(
@@ -234,27 +224,4 @@ def group_metrics(device: Sequence[float], polar: Sequence[float]) -> Dict[str, 
         "rmd": device_rmssd,
         "rmp": polar_rmssd,
         "dR": abs(device_rmssd - polar_rmssd),
-    }
-
-
-def summarize_test(result: Mapping[str, Any]) -> Optional[Dict[str, float]]:
-    """逐段指标汇总，保留给实验和报告复用。"""
-    segments = result.get("segs") or []
-    if not segments:
-        return None
-    mae_values = np.asarray([row["mae_c"] for row in segments], dtype=float)
-    dr_values = np.asarray([row["abs_dR"] for row in segments], dtype=float)
-    raw_values = np.asarray(
-        [row["mae_r"] for row in segments if row["mae_r"] == row["mae_r"]], dtype=float
-    )
-    return {
-        "n_seg": float(len(segments)),
-        "trimmed": float(result.get("trimmed", 0)),
-        "mae_c_mean": float(mae_values.mean()),
-        "mae_c_max": float(mae_values.max()),
-        "mae_c_lt15": float(np.mean(mae_values < 15)),
-        "mae_r_lt15": float(np.mean(raw_values < 15)) if len(raw_values) else float("nan"),
-        "dR_lt6": float(np.mean(dr_values < 6)),
-        "dR_lt3": float(np.mean(dr_values < 3)),
-        "dR_med": float(np.median(dr_values)),
     }
