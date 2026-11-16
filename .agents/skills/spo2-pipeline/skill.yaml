@@ -1,0 +1,58 @@
+# SPO2 Pipeline Skill Metadata
+id: spo2-pipeline
+name: "SPO2 离线跑库分析流水线"
+version: "2.0.0"
+description: |
+  血氧（SpO2）离线跑库完整流程，适用于 GH3036/GH3220 芯片：
+  1. 原始 CSV → 芯片格式转换（ghealth_tool convert）
+  2. 离线算法跑库（TEE_Algorithm.exe）
+  3. 多版本对比分析
+  4. 统计报告生成（XLSX/PPT）
+  5. 可选：增强统计、绘图、标定分析
+
+# 依赖
+requires:
+  ghealth_tools: ">=1.5.0"
+  python: ">=3.10"
+  system_packages:
+    - openpyxl
+    - matplotlib  # 可选，用于绘图
+
+# 入口点
+entry_points:
+  main: scripts/spo2_pipeline.py
+  helpers:
+    - scripts/run_spo2.py
+    - scripts/spy_toolroot.py
+    - scripts/spo2_scene_report.py
+
+# 配置
+config:
+  default: configs/pipeline_default.yaml
+  examples:
+    - configs/pipeline_example.yaml
+
+# 文档
+docs:
+  skill_guide: SKILL.md
+  quickstart: QUICKSTART.md
+  references:
+    - references/analysis-spec.md
+    - references/inputs-contract.md
+    - references/troubleshooting.md
+
+# 标签
+tags: [spo2, gh3036, gh3220, offline, pipeline, analysis]
+
+# 更新日志
+changelog: |
+  v2.0.0 (2025-01-15):
+  - 重大重构：使用 ghealth_tool 统一命令
+  - 配置驱动：全面采用 YAML 配置
+  - 废弃独立脚本（selection/rule_gen/report/metrics），改用核心库
+  - 新增：PPT 报告生成
+  - 新增：多口径取值对比
+  - 新增：快速开始指南
+  
+  v1.0.0 (2024-06-01):
+  - 初始版本

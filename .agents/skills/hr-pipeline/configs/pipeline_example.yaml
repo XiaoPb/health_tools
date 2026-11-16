@@ -1,0 +1,56 @@
+# SPO2 离线跑库分析流水线配置示例
+
+# 项目信息
+project:
+  name: "GH3036 血氧测试 - 2025Q1"
+  chip: gh3036
+  description: "新固件版本验证"
+
+# 输入路径（请修改为实际路径）
+inputs:
+  raw_dir: "E:/Data/SPO2_Test/raw_data"
+  rule_file: "E:/Data/SPO2_Test/rules/gh3036_parse.yaml"
+  tool_root: "E:/Tools/TEE_Algorithm"
+
+# 输出路径
+outputs:
+  root: "./output/spo2_2025q1"
+
+# 版本选择（留空表示全部）
+versions:
+  selected: []
+  excluded: ["V3_debug", "V4_experimental"]
+
+# 数据选择策略
+selection:
+  strategy: first_after
+  parameters:
+    after_seconds: 10.0
+  gates:
+    - type: out_by
+      threshold: 15.0
+      mode: exclude
+
+# 报告配置
+reports:
+  format: both
+  xlsx:
+    include_details: true
+  pptx:
+    include_charts: true
+
+# 可选：增强统计
+enhanced_metrics:
+  enabled: true
+  profiles: [basic, accuracy]
+
+# 可选：绘图
+plots:
+  enabled: true
+  types: [time_series, scatter]
+
+# 执行选项
+execution:
+  max_workers: 4
+  verbose: true
+  keep_intermediate: true

@@ -48,6 +48,8 @@ COMMAND_MAP = {
     "eval": ("health_tools.commands.evaluate", "evaluate_cmd"),
     "offline": ("health_tools.commands.offline", "offline_cmd"),
     "check": ("health_tools.commands.check", "check_cmd"),
+    "init-rule": ("health_tools.commands.init_rule", "init_rule_cmd"),
+    "metrics": ("health_tools.commands.metrics", "metrics_cmd"),
     "chk": ("health_tools.commands.check", "check_cmd"),
     "analyze": ("health_tools.commands.analyze", "analyze_cmd"),
     "ana": ("health_tools.commands.analyze", "analyze_cmd"),

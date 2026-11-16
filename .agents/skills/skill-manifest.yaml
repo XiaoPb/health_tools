@@ -1,0 +1,26 @@
+# GHealth Tools Skills Manifest
+# 此文件列出所有可用的 skills 及其安装信息
+
+version: "1.0"
+skills:
+  - id: spo2-pipeline
+    name: "SPO2 离线跑库分析流水线"
+    version: "2.0.0"
+    description: "血氧（SpO2）离线跑库完整流程：转换→跑库→分析→报告（XLSX/PPT）"
+    path: .agents/skills/spo2-pipeline
+    requires:
+      ghealth_tools: ">=1.5.0"
+      python: ">=3.10"
+    tags: [spo2, offline, analysis, pipeline]
+    author: health_tools
+    
+  - id: hr-pipeline
+    name: "HR 离线跑库分析流水线"
+    version: "2.0.0"
+    description: "心率（HR）离线跑库完整流程：转换→跑库→分析→报告（XLSX/PPT）"
+    path: .agents/skills/hr-pipeline
+    requires:
+      ghealth_tools: ">=1.5.0"
+      python: ">=3.10"
+    tags: [hr, heartrate, offline, analysis, pipeline]
+    author: health_tools

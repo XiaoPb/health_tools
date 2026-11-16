@@ -5,6 +5,8 @@ CSV 格式转换、质量检查、绘图、分类、指标评估、产测计算�
 
 ## 安装
 
+### 核心库
+
 ```bash
 # 安装稳定版本
 pip install ghealth-tools
@@ -22,6 +24,52 @@ python -c "import health_tools; print(health_tools.__file__)"
 
 源码开发时，第二条命令应指向当前仓库的 `src/health_tools/__init__.py`。如果仍指向
 `site-packages` 中的旧副本，请重新执行可编辑安装。
+
+### Skills（可选工作流）
+
+本仓库包含用于特定分析任务的 skills，位于 `.agents/skills/` 目录：
+
+- **spo2-pipeline**：血氧（SpO2）离线跑库完整流程
+- **hr-pipeline**：心率（HR）离线跑库完整流程
+
+#### Skills 安装方式
+
+**方式一：AI Agent 自动安装（推荐）**
+
+如果你通过 AI Agent 使用本工具，Agent 会自动克隆仓库并安装所需 skills。
+
+**方式二：手动安装**
+
+```bash
+# 1. 克隆仓库
+git clone https://github.com/XiaoPb/health_tools.git
+cd health_tools
+
+# 2. 安装核心库（如果还没安装）
+pip install -e .
+
+# 3. 进入 skill 目录
+cd .agents/skills/spo2-pipeline
+
+# 4. 运行安装脚本（检查依赖）
+./install.sh  # Linux/macOS
+.\install.ps1  # Windows PowerShell
+
+# 5. 使用 skill
+python scripts/spo2_pipeline.py --help
+```
+
+#### Skills 文档
+
+每个 skill 都有完整的文档：
+
+- [SPO2 Pipeline](.agents/skills/spo2-pipeline/SKILL.md)
+- [HR Pipeline](.agents/skills/hr-pipeline/SKILL.md)
+
+快速开始指南：
+
+- [SPO2 快速开始](.agents/skills/spo2-pipeline/QUICKSTART.md)
+- [HR 快速开始](.agents/skills/hr-pipeline/QUICKSTART.md)
 
 ## 快速开始
 
@@ -66,6 +114,9 @@ chip 规则列名一致；未匹配列会补 0。当前 `parse --chip` 不能替
 | `offline` | 无 | 调用离线算法、整理结果并评估 | [offline](docs/cmd_offline.md) |
 | `check` | `chk` | 检查范围、帧、居中、Ipd、ACC 和时间戳 | [check](docs/cmd_check.md) |
 | `analyze` | `ana` | 编排检查、评估、PSD 诊断并生成报告；`--type hrv` 做 RRI 分段对齐与达标分析 | [analyze](docs/cmd_analyze.md) |
+| `init-rule` | 无 | 规则辅助生成（扫描→草稿→应用）| *新功能 v1.5.0+* |
+| `metrics` | 无 | 增强统计分析 | *新功能 v1.5.0+* |
+
 完整命令索引见 [命令说明](docs/commands.md)。
 
 Python 项目可直接调用稳定的 `health_tools.api`，无需模拟命令行。接口覆盖 CLI、规则管理、
@@ -134,6 +185,15 @@ ghealth_tool offline -i data/ -c gh3220 --versions version_a,version_b
 使用 `ghealth_tool config --show` 查看当前生效配置。详细优先级和离线版本配置见
 [config 命令](docs/cmd_config.md)。
 
+## 新功能（v1.5.0）
+
+- ✨ 数据选择/取值策略（`health_tools.utils.selection`）
+- ✨ 规则辅助生成（`ghealth_tool init-rule`）
+- ✨ PPT 报告生成（通过 Skills）
+- ✨ 增强统计引擎（`ghealth_tool metrics`）
+- ✨ YAML 配置管理
+- ✨ Skills 标准化安装流程
+
 ## 文档
 
 - [命令索引](docs/commands.md)
@@ -141,6 +201,8 @@ ghealth_tool offline -i data/ -c gh3220 --versions version_a,version_b
 - [架构说明](docs/architecture.md)
 - [Python API 使用指南](docs/api_usage.md)
 - [Python API 架构](docs/api_architecture.md)
+- [Skills 使用指南](docs/skills_usage.md)
+- [Skills 开发指南](docs/skills_development.md)
 - [变更记录](CHANGELOG.md)
 
 ## 开发

@@ -1,0 +1,110 @@
+# SPO2 离线跑库分析流水线配置（默认值）
+
+# 项目信息
+project:
+  name: "SPO2 分析项目"
+  chip: gh3036  # gh3036 或 gh3220
+  description: ""
+
+# 输入路径
+inputs:
+  # 原始 CSV 数据目录
+  raw_dir: ""
+  
+  # 转换规则文件（YAML）
+  rule_file: ""
+  
+  # 离线跑库工具根目录（包含 TEE_Algorithm.exe）
+  tool_root: ""
+  
+  # 可选：已转换数据目录（跳过转换步骤）
+  converted_dir: null
+
+# 输出路径
+outputs:
+  # 输出根目录
+  root: "./output"
+  
+  # 子目录结构（相对于 root）
+  structure:
+    converted: "converted"
+    offline: "offline"
+    reports: "reports"
+
+# 版本选择
+versions:
+  # 要运行的版本（留空表示全部）
+  selected: []
+  
+  # 排除的版本
+  excluded: []
+  
+  # 自动扫描工具目录
+  auto_scan: true
+
+# 数据选择策略
+selection:
+  # 策略类型
+  strategy: first_after  # first_after, last_stable, stable_median, stable_mean, segment_median
+  
+  # 策略参数
+  parameters:
+    after_seconds: 10.0
+    window: 10
+    threshold: 1.0
+  
+  # 门限条件
+  gates:
+    - type: out_by
+      threshold: 15.0
+      mode: exclude
+
+# 报告配置
+reports:
+  # 报告格式
+  format: both  # xlsx, pptx, both
+  
+  # XLSX 报告设置
+  xlsx:
+    include_details: true
+    include_plots: false
+  
+  # PPT 报告设置
+  pptx:
+    template: null  # 模板路径，null 使用默认
+    include_charts: true
+
+# 可选：增强统计
+enhanced_metrics:
+  enabled: false
+  profiles: [basic, accuracy]
+  filters:
+    out_by: null
+    snr: null
+
+# 可选：绘图
+plots:
+  enabled: false
+  types: [time_series, scatter, histogram]
+
+# 执行选项
+execution:
+  # 并行度
+  max_workers: 4
+  
+  # 详细日志
+  verbose: false
+  
+  # 保留中间文件
+  keep_intermediate: true
+  
+  # 失败时继续
+  continue_on_error: false
+
+# 72参数提取（run_spo2.py）
+run_spo2:
+  # 是否提取72参数
+  enabled: true
+  
+  # 搜索模式
+  search_pattern: "**/*spo2*.csv"

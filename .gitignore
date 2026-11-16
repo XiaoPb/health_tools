@@ -86,7 +86,27 @@ debug/
 docs/superpowers
 memory/
 AGENTS.md
-.agents/skills
-.agents/skill
 .worktrees/
 .codegraph/
+
+# Skills 输出目录（不追踪）
+.agents/skills/*/output/
+.agents/skills/*/logs/
+.agents/skills/*/*.log
+.agents/skills/*/test_data/
+.agents/skills/**/.pytest_cache/
+
+# 用户配置（不追踪）
+.agents/skills/*/configs/*_user.yaml
+.agents/skills/*/configs/*_local.yaml
+
+# 但保留模板和示例
+!.agents/skills/*/configs/*_default.yaml
+!.agents/skills/*/configs/*_example.yaml
+
+# Skills 废弃脚本的输出（不追踪）
+.agents/skills/*/deprecated/**/*.log
+.agents/skills/*/deprecated/**/output/
+
+# Agent 工作目录（如果 agent 在仓库内运行）
+.agent_workspace/
