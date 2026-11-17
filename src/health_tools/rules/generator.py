@@ -88,7 +88,7 @@ def scan_raw_files(raw_dir: Path, sample_size: int = 5) -> Dict:
         扫描结果字典
     """
     import pandas as pd
-    from health_tools.utils.csv_helper import detect_encoding
+    import chardet
 
     csv_files = list(raw_dir.glob("**/*.csv"))[:sample_size]
 
@@ -100,7 +100,12 @@ def scan_raw_files(raw_dir: Path, sample_size: int = 5) -> Dict:
     column_counts: Dict[str, int] = {}
 
     for csv_file in csv_files:
-        encoding = detect_encoding(csv_file)
+        # 检测编码
+        with open(csv_file, "rb") as f:
+            raw_data = f.read(10000)
+            detected = chardet.detect(raw_data)
+            encoding = detected["encoding"] or "utf-8"
+
         result["encodings"][csv_file.name] = encoding
 
         try:
