@@ -18,11 +18,13 @@ ghealth_tool --help
 | 任务 | 首选命令 | 后续常用命令 |
 |---|---|---|
 | 从设备日志生成标准 CSV | [`parse`](cmd_parse.md) | `validate`、`check` |
+| 辅助生成解析规则 | [`init-rule`](cmd_init_rule.md) | `parse`、`validate` |
 | 把第三方 CSV 转为芯片格式 | [`convert`](cmd_convert.md) | `validate`、`check` |
 | 检查文件结构和信号质量 | [`check`](cmd_check.md) | `plot`、`split` |
 | 绘制时域、频域或时频图 | [`plot`](cmd_plot.md) | `check`、`analyze`（报告副图会重新生成 `time` 图） |
 | 按姿态、场景或文件名分类 | [`classify`](cmd_classify.md) | `evaluate` |
 | 评估心率或血氧准确度 | [`evaluate`](cmd_evaluate.md) | `classify` |
+| 增强统计分析 | [`metrics`](cmd_metrics.md) | `evaluate`、`offline` |
 | 运行离线算法并比较结果 | [`offline`](cmd_offline.md) | `config`、`plot` |
 | 计算产测指标 | [`factory`](cmd_factory.md) | `info` |
 | 分割大文件或不同帧段 | [`split`](cmd_split.md) | `process` |
@@ -37,6 +39,7 @@ ghealth_tool --help
 | 命令 | 别名 | 输入 | 主要输出 |
 |---|---|---|---|
 | [`parse`](cmd_parse.md) | `p` | 日志文件或目录 | CSV 文件 |
+| [`init-rule`](cmd_init_rule.md) | 无 | 原始 CSV 目录 | 规则草稿 YAML |
 | [`plot`](cmd_plot.md) | `pl` | CSV 或离线结果目录 | PNG/SVG/PDF 图片 |
 | [`classify`](cmd_classify.md) | `cls` | CSV 文件或目录 | 分类目录、可选报告 |
 | [`convert`](cmd_convert.md) | `cv` | CSV 文件或目录 | 目标格式 CSV、可选对齐错误报告 |
@@ -47,6 +50,7 @@ ghealth_tool --help
 | [`factory`](cmd_factory.md) | `snr`, `fac` | CSV 文件或目录 | 指标表、可选 CSV |
 | [`config`](cmd_config.md) | `cfg` | 配置参数 | 用户配置文件 |
 | [`evaluate`](cmd_evaluate.md) | `eval` | 结果目录 | 明细、异常和准确度汇总 |
+| [`metrics`](cmd_metrics.md) | 无 | 数据目录 | 增强统计 Excel |
 | [`offline`](cmd_offline.md) | 无 | 芯片 CSV 目录 | 版本目录、PSD、准确度报告 |
 | [`check`](cmd_check.md) | `chk` | CSV 或检查报告 | `check_report.csv`、`check_report_compact.csv` 或分拣目录 |
 | [`analyze`](cmd_analyze.md) | `ana` | CSV/数据目录，可分离 check、跑库、PNG 目录；支持 `--fast-report` 仅用既有 check/PNG 生成 PPT；`--type hrv` 分析 RRI 配对 | JSON/CSV、证据图、xlsx、Markdown/PPT |

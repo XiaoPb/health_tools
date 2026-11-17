@@ -1184,3 +1184,192 @@ parse 会额外校验正则可编译、捕获组数量与 `columns` 数量匹配
 - `computed` 公式和 `extra_source` 对齐是否正确只能通过实际转换与输出报告确认。
 
 验证通过后仍应检查输出列顺序、文件数量、报告中的跳过原因和少量数据值。
+
+## 配置加载（v1.5.0+）
+
+新增统一配置加载机制，支持分层配置和 YAML 合并：
+
+### 使用方式
+
+```python
+from health_tools.utils.config_loader import load_config, validate_config
+
+# 加载配置（三层优先级）
+config = load_config(
+    default_config=Path("defaults.yaml"),  # 预设配置
+    user_config=Path("my_config.yaml"),    # 用户配置
+    cli_args=args                           # 命令行参数
+)
+
+# 验证必需字段
+validate_config(config, [
+    "inputs.raw_dir",
+    "inputs.rule_file",
+    "outputs.root"
+])
+```
+
+### 优先级
+
+```
+命令行参数 > 用户配置 > 预设配置
+```
+
+嵌套字典深度合并，非字典值直接覆盖。
+
+### 典型配置结构
+
+Skills 配置示例（见 `.agents/skills/*/configs/`）：
+
+```yaml
+project:
+  name: "项目名称"
+  chip: gh3036
+
+inputs:
+  raw_dir: "/path/to/data"
+  rule_file: "/path/to/rule.yaml"
+
+outputs:
+  root: "./output"
+
+selection:
+  strategy: first_after
+  parameters:
+    after_seconds: 10.0
+  gates:
+    - type: out_by
+      threshold: 15.0
+```
+
+### 数据选择策略
+
+`selection` 部分配置数据取值策略：
+
+**策略类型**
+
+| 策略 | 说明 | 参数 |
+|------|------|------|
+| `first_after` | 首个稳定后取值 | `after_seconds` |
+| `last_stable` | 最后稳定值 | `window`, `threshold` |
+| `stable_median` | 稳定段中位数 | `window`, `threshold` |
+| `stable_mean` | 稳定段均值 | `window`, `threshold` |
+| `segment_median` | 时间段中位数 | `start_seconds`, `end_seconds` |
+
+**门限条件**
+
+| 类型 | 说明 | 参数 |
+|------|------|------|
+| `out_by` | 误差过滤 | `threshold`, `mode` |
+| `stability` | 稳定性过滤 | `threshold` |
+| `snr` | SNR 过滤 | `threshold` |
+
+Python API 使用：
+
+```python
+from health_tools.utils.selection import SelectionStrategy, SelectionConfig, apply_selection
+
+config = SelectionConfig(
+    strategy=SelectionStrategy.FIRST_AFTER,
+    parameters={"after_seconds": 10.0},
+    gates=[
+        SelectionGate(type="out_by", threshold=15.0, mode="exclude")
+    ]
+)
+
+result_df = apply_selection(df, config, value_col="spo2", ref_col="ref_spo2")
+```
+
+## 规则生成辅助（v1.5.0+）
+
+`init-rule` 命令提供规则生成辅助流程：
+
+### 工作流
+
+```bash
+# 1. 扫描原始数据
+ghealth_tool init-rule scan --raw-dir data/ --out scan.json
+
+# 2. 生成规则草稿
+ghealth_tool init-rule draft --scan scan.json --chip gh3036 --out draft.yaml
+
+# 3. 回答问题（编辑 draft.answers.json）
+
+# 4. 应用答案生成规则
+ghealth_tool init-rule apply --draft draft.yaml --answers draft.answers.json --out rule.yaml
+```
+
+### 自动推断
+
+工具识别常见列名模式：
+
+- 时间：`time`, `timestamp`, `秒`
+- 血氧：`spo2`, `血氧`
+- 心率：`hr`, `heartrate`, `心率`
+- 参考值：`ref`, `reference`, `参考`
+
+未能推断的列生成问题列表，需用户回答。
+
+### 生成的规则格式
+
+```yaml
+meta:
+  chip: gh3036
+  auto_generated: true
+
+columns:
+  - name: Time
+    role: time
+    unit: s
+  - name: SpO2
+    role: spo2
+  - name: Reference
+    role: reference
+```
+
+详见 [init-rule 命令](cmd_init_rule.md)。
+
+## 增强统计（v1.5.0+）
+
+`metrics` 命令提供多指标组合和过滤器：
+
+### 指标注册
+
+Python API 支持自定义指标：
+
+```python
+from health_tools.core.metrics import get_registry
+
+def custom_metric(df):
+    return df["value"].std()
+
+registry = get_registry()
+registry.register_metric("std_dev", custom_metric)
+registry.register_profile("custom", ["mae", "rmse", "std_dev"])
+```
+
+### 过滤器
+
+```python
+from health_tools.core.metrics import create_out_by_filter, create_snr_filter
+
+filters = [
+    create_out_by_filter(threshold=10.0),
+    create_snr_filter(threshold=0.5)
+]
+
+results = compute_metrics(df, ["mae", "rmse"], filters=filters)
+```
+
+### 配置示例
+
+```yaml
+enhanced_metrics:
+  enabled: true
+  profiles: [basic, accuracy]
+  filters:
+    out_by: 15.0
+    snr: 0.5
+```
+
+详见 [metrics 命令](cmd_metrics.md)。
