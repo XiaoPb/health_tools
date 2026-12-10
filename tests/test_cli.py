@@ -217,6 +217,115 @@ def test_cli_split_help():
     assert "--column-direction" in result.output
     assert "increasing" in result.output
     assert "decreasing" in result.output
+    assert "--header-row" in result.output
+    assert "--data-start-row" in result.output
+
+
+@pytest.mark.parametrize(
+    "extra, expected",
+    [
+        (["--header-row", "3"], "必须显式指定分割方式"),
+        (["--header-row", "3", "--by-column", "ts"], "--column-value"),
+        (["--header-row", "3", "--column-value", "0"], "--by-column"),
+        (["--header-row", "3", "--by-time", "60"], "--time-column"),
+        (
+            ["--header-row", "3", "--by-size", "2", "--by-time", "60"],
+            "只能选择一种分割方式",
+        ),
+        (
+            ["--header-row", "3", "--by-size", "2", "--by-column", "ts", "--column-value", "0"],
+            "只能选择一种分割方式",
+        ),
+        (
+            ["--header-row", "3", "--data-start-row", "2", "--by-size", "2"],
+            "--data-start-row",
+        ),
+    ],
+)
+def test_cli_split_rejects_invalid_header_combinations(tmp_path, extra, expected):
+    result = CliRunner().invoke(
+        main,
+        ["split", "-i", str(tmp_path / "in.csv"), "-o", str(tmp_path / "out"), *extra],
+    )
+
+    assert result.exit_code == 2
+    assert expected in result.output
+
+
+def test_cli_split_passes_header_options_to_request(monkeypatch, tmp_path):
+    from health_tools.api import BatchResult
+
+    captured = {}
+
+    def fake_run_split(request, *, context=None):
+        captured["request"] = request
+        return BatchResult("split")
+
+    monkeypatch.setattr("health_tools.api.run_split", fake_run_split)
+    result = CliRunner().invoke(
+        main,
+        [
+            "split",
+            "-i",
+            str(tmp_path / "in.csv"),
+            "-o",
+            str(tmp_path / "out"),
+            "--header-row",
+            "3",
+            "--data-start-row",
+            "4",
+            "--by-column",
+            "TimeStamp",
+            "--column-value",
+            "2",
+            "--delimiter",
+            ";",
+            "--encoding",
+            "gb18030",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    request = captured["request"]
+    assert request.header_row == 3
+    assert request.data_start_row == 4
+    assert request.by_column == "TimeStamp"
+    assert request.column_value == 2
+    assert request.delimiter == ";"
+    assert request.encoding == "gb18030"
+
+
+def test_cli_split_end_to_end_replays_info_lines(tmp_path):
+    source = tmp_path / "data.csv"
+    source.write_text(
+        "# device: GH3220\n# sn: A001\nTimeStamp,red,ir\n1,10,20\n2,11,21\n",
+        encoding="utf-8",
+    )
+
+    result = CliRunner().invoke(
+        main,
+        [
+            "split",
+            "-i",
+            str(source),
+            "-o",
+            str(tmp_path / "out"),
+            "--header-row",
+            "3",
+            "--by-size",
+            "1",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    outputs = sorted((tmp_path / "out").glob("data_*.csv"))
+    assert len(outputs) == 2
+    for path in outputs:
+        assert path.read_text(encoding="utf-8").splitlines()[:3] == [
+            "# device: GH3220",
+            "# sn: A001",
+            "TimeStamp,red,ir",
+        ]
 
 
 def test_cli_split_rejects_invalid_column_direction(tmp_path):

@@ -1,8 +1,10 @@
 """统一CSV读写模块"""
 
 import re
+from dataclasses import dataclass, replace
+from itertools import islice
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -34,6 +36,58 @@ def _sanitize_csv_cell(value: str) -> str:
     if value and _CSV_INJECTION_PATTERN.match(value):
         return "'" + value
     return value
+
+
+@dataclass(frozen=True)
+class CSVLayout:
+    """CSV 头部布局，行号均为 1 基。
+
+    ``info_lines`` 保存 header 之前的原始行，用于分割后逐段原样回填；
+    ``header_row`` 为列名所在行，``data_start_row`` 为第一条数据所在行。
+    """
+
+    header_row: int = 1
+    data_start_row: int = 2
+    delimiter: str = ","
+    encoding: str = "utf-8"
+    info_lines: Tuple[str, ...] = ()
+
+    @classmethod
+    def from_rules(
+        cls,
+        chip_rule: Optional[ChipRule] = None,
+        *,
+        header_row: Optional[int] = None,
+        data_start_row: Optional[int] = None,
+        delimiter: Optional[str] = None,
+        encoding: Optional[str] = None,
+    ) -> "CSVLayout":
+        """按 显式参数 > chip 规则 > 默认值 的优先级解析布局。"""
+        resolved_header = header_row
+        if resolved_header is None or resolved_header < 1:
+            rule_header = chip_rule.header_row if chip_rule else 0
+            resolved_header = rule_header if rule_header > 0 else 1
+
+        resolved_data_start = data_start_row
+        if resolved_data_start is None or resolved_data_start < 1:
+            rule_data_start = chip_rule.data_start_row if chip_rule else 0
+            # 显式声明表头时，数据默认从表头下一行开始
+            if header_row is not None and header_row >= 1:
+                resolved_data_start = resolved_header + 1
+            else:
+                resolved_data_start = rule_data_start or resolved_header + 1
+
+        resolved_delimiter = delimiter or (chip_rule.delimiter if chip_rule else ",")
+        resolved_encoding = encoding or (chip_rule.encoding if chip_rule else "utf-8")
+        return cls(
+            header_row=resolved_header,
+            data_start_row=resolved_data_start,
+            delimiter=resolved_delimiter,
+            encoding=resolved_encoding,
+        )
+
+    def with_info_lines(self, info_lines: Sequence[str]) -> "CSVLayout":
+        return replace(self, info_lines=tuple(info_lines))
 
 
 class CSVHandler:
@@ -99,6 +153,56 @@ class CSVHandler:
                 skip.append(r)
         return skip
 
+    def read_header_lines(self, file_path: Union[str, Path], layout: CSVLayout) -> Tuple[str, ...]:
+        """读取表头之前的全部原始行（不含换行符），不做整表解析。"""
+        if layout.header_row <= 1:
+            return ()
+        encoding = layout.encoding or "utf-8"
+        with open(file_path, "r", encoding=encoding, newline="") as handle:
+            return tuple(line.rstrip("\r\n") for line in islice(handle, layout.header_row - 1))
+
+    def read_layout(
+        self, file_path: Union[str, Path], layout: CSVLayout
+    ) -> Tuple[Tuple[str, ...], pd.DataFrame]:
+        """按指定布局读取 CSV，返回（信息区原始行, 数据区 DataFrame）。
+
+        Raises:
+            ValueError: 表头行超出文件行数，或表头之后没有数据行。
+        """
+        file_path = Path(file_path)
+        encoding = layout.encoding or "utf-8"
+
+        with open(file_path, "r", encoding=encoding, newline="") as handle:
+            total_lines = sum(1 for _ in handle)
+        if total_lines < layout.header_row:
+            raise ValueError(
+                f"header 行超出文件行数（header={layout.header_row}，" f"文件共 {total_lines} 行）"
+            )
+
+        info_lines = self.read_header_lines(file_path, layout)
+
+        if layout.data_start_row <= layout.header_row:
+            raise ValueError(
+                f"--data-start-row 必须大于 --header-row"
+                f"（data_start_row={layout.data_start_row}，header_row={layout.header_row}）"
+            )
+        if total_lines < layout.data_start_row:
+            raise ValueError(
+                f"header 之后无数据行（data_start_row={layout.data_start_row}，"
+                f"文件共 {total_lines} 行）"
+            )
+
+        read_kwargs: Dict[str, Any] = {
+            "filepath_or_buffer": file_path,
+            "index_col": False,
+            "header": 0,
+            "skiprows": self._build_skiprows(layout.header_row, layout.data_start_row) or None,
+            "delimiter": layout.delimiter,
+            "encoding": encoding,
+        }
+        df = _downcast_integer_columns(pd.read_csv(**read_kwargs))
+        return info_lines, df
+
     def read(
         self,
         file_path: Union[str, Path],
@@ -159,16 +263,32 @@ class CSVHandler:
         file_path: Union[str, Path],
         df: pd.DataFrame,
         info: Optional[str] = None,
+        *,
+        info_lines: Optional[Sequence[str]] = None,
+        delimiter: Optional[str] = None,
+        encoding: Optional[str] = None,
     ) -> None:
+        """写出 CSV。
+
+        Args:
+            info_lines: 表头之前的原始行列表，逐行原样写回（仅做公式注入转义）。
+                给出时优先于 ``info``，允许 0 行及以上多行信息区。
+            info: 旧版单行信息，仅在未给出 ``info_lines`` 时生效。
+            delimiter: 分隔符覆盖；未给出时用芯片规则，否则逗号。
+            encoding: 编码覆盖；未给出时用芯片规则，否则 utf-8。
+        """
         file_path = Path(file_path)
         file_path.parent.mkdir(parents=True, exist_ok=True)
 
-        encoding = self.chip_rule.encoding if self.chip_rule else "utf-8"
-        delimiter = self.chip_rule.delimiter if self.chip_rule else ","
+        encoding = encoding or (self.chip_rule.encoding if self.chip_rule else "utf-8")
+        delimiter = delimiter or (self.chip_rule.delimiter if self.chip_rule else ",")
         info_row = self.chip_rule.info_row if self.chip_rule else 0
 
         with open(file_path, "w", encoding=encoding, newline="") as f:
-            if info_row > 0 and info:
+            if info_lines is not None:
+                for line in info_lines:
+                    f.write(_sanitize_csv_cell(line) + "\n")
+            elif info_row > 0 and info:
                 f.write(_sanitize_csv_cell(info) + "\n")
             df.to_csv(f, index=False, sep=delimiter)
 

@@ -1,5 +1,6 @@
 """数据分割模块"""
 
+from dataclasses import replace
 from pathlib import Path
 from typing import List, Optional, Union
 
@@ -7,7 +8,7 @@ import numpy as np
 import pandas as pd
 
 from health_tools.models.rules import ChipRule
-from health_tools.utils.csv_handler import CSVHandler
+from health_tools.utils.csv_handler import CSVHandler, CSVLayout
 from health_tools.utils.errors import (
     REASON_BAD_FORMAT,
     REASON_EMPTY_FILE,
@@ -15,8 +16,74 @@ from health_tools.utils.errors import (
     REASON_PROCESS_FAILED,
     classify_exception,
 )
+from health_tools.utils.file import detect_file_encoding
 from health_tools.utils.progress import progress_track
 from health_tools.utils.reporting import STATUS_FAIL, STATUS_SKIP, FileResult, ResultCollector
+
+
+def _is_split_mode_given(
+    by_column: Optional[str], by_size: Optional[int], by_time: Optional[float]
+) -> bool:
+    return by_column is not None or by_size is not None or by_time is not None
+
+
+def validate_split_options(
+    header_row: Optional[int],
+    by_column: Optional[str],
+    by_size: Optional[int],
+    column_value: Optional[float],
+    by_time: Optional[float],
+    time_column: Optional[str] = None,
+    data_start_row: Optional[int] = None,
+) -> None:
+    """校验分割参数组合。
+
+    未显式声明 header 时保持旧行为（``by_column``/``column_value`` 可缺省并回落到
+    FRAME_ID/0）。显式声明 header 时，必须明确给出分割方式和分割值，不使用任何隐式默认。
+
+    Raises:
+        ValueError: 参数组合不合法，消息面向用户可直接展示。
+    """
+    if (
+        header_row is not None
+        and data_start_row is not None
+        and data_start_row > 0
+        and header_row > 0
+        and data_start_row <= header_row
+    ):
+        raise ValueError(
+            f"--data-start-row 必须大于 --header-row"
+            f"（data_start_row={data_start_row}，header_row={header_row}）"
+        )
+
+    explicit_header = header_row is not None and header_row > 0
+    modes_given = [
+        name
+        for name, given in (
+            ("--by-column", by_column is not None),
+            ("--by-size", by_size is not None),
+            ("--by-time", by_time is not None),
+        )
+        if given
+    ]
+    if len(modes_given) > 1:
+        raise ValueError("只能选择一种分割方式，当前同时给出了 " + "、".join(modes_given))
+
+    if not explicit_header:
+        return
+
+    if not modes_given:
+        raise ValueError(
+            "使用 --header-row 时必须显式指定分割方式：--by-size、--by-time 或 --by-column"
+        )
+    if by_column is not None and column_value is None:
+        raise ValueError(
+            "使用 --header-row 且 --by-column 时必须显式指定 --column-value（不使用默认值 0）"
+        )
+    if column_value is not None and by_column is None:
+        raise ValueError("使用 --header-row 且指定 --column-value 时必须同时显式指定 --by-column")
+    if by_time is not None and not time_column:
+        raise ValueError("使用 --header-row 且 --by-time 时必须显式指定 --time-column")
 
 
 def split_by_column_value(
@@ -159,12 +226,16 @@ class DataSplitter:
         input_file: Union[str, Path],
         output_dir: Union[str, Path],
         by_column: Optional[str] = None,
-        column_value: Union[int, float] = 0,
+        column_value: Optional[Union[int, float]] = 0,
         by_size: Optional[int] = None,
         by_time: Optional[float] = None,
         time_column: Optional[str] = None,
         verbose: bool = False,
         column_direction: Optional[str] = None,
+        header_row: Optional[int] = None,
+        data_start_row: Optional[int] = None,
+        delimiter: Optional[str] = None,
+        encoding: Optional[str] = None,
     ) -> List[Path]:
         """
         分割文件
@@ -178,6 +249,10 @@ class DataSplitter:
             by_time: 按时间分割（秒）
             time_column: 时间列名
             column_direction: 列预期方向，反向变化时开始新段
+            header_row: 表头行号（1 基）
+            data_start_row: 数据起始行号
+            delimiter: 分隔符
+            encoding: 编码
             verbose: 详细输出
 
         Returns:
@@ -193,13 +268,24 @@ class DataSplitter:
             time_column=time_column,
             verbose=verbose,
             column_direction=column_direction,
+            header_row=header_row,
+            data_start_row=data_start_row,
+            delimiter=delimiter,
+            encoding=encoding,
         )
         if result.status != "OK":
             return []
         return [Path(p) for p in result.output.split(";") if p]
 
-    def _error_result(self, input_file: Path, output_dir: Path, exc: Exception) -> FileResult:
-        reason = classify_exception(exc, default=REASON_PROCESS_FAILED)
+    def _error_result(
+        self,
+        input_file: Path,
+        output_dir: Path,
+        exc: Exception,
+        *,
+        reason: Optional[str] = None,
+    ) -> FileResult:
+        reason = reason or classify_exception(exc, default=REASON_PROCESS_FAILED)
         if reason in {REASON_EMPTY_FILE, REASON_BAD_FORMAT, REASON_MISSING_COLUMN}:
             return FileResult(
                 status=STATUS_SKIP,
@@ -221,26 +307,65 @@ class DataSplitter:
         input_file: Union[str, Path],
         output_dir: Union[str, Path],
         by_column: Optional[str] = None,
-        column_value: Union[int, float] = 0,
+        column_value: Optional[Union[int, float]] = 0,
         by_size: Optional[int] = None,
         by_time: Optional[float] = None,
         time_column: Optional[str] = None,
         verbose: bool = False,
         column_direction: Optional[str] = None,
+        *,
+        header_row: Optional[int] = None,
+        data_start_row: Optional[int] = None,
+        delimiter: Optional[str] = None,
+        encoding: Optional[str] = None,
     ) -> FileResult:
-        """分割单个文件并返回结构化结果。"""
+        """分割单个文件并返回结构化结果。
+
+        Args:
+            header_row: 表头行号（1 基）；给出时以它为准，否则沿用 chip 规则。
+            data_start_row: 数据起始行号；给出时以它为准，否则默认 header+1。
+            delimiter: 分隔符覆盖。
+            encoding: 编码覆盖。
+
+        表头之前的行会原样保存，并回填到每个输出文件头部。
+        """
         input_file = Path(input_file)
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
 
+        layout = CSVLayout.from_rules(
+            self.chip_rule,
+            header_row=header_row,
+            data_start_row=data_start_row,
+            delimiter=delimiter,
+            encoding=encoding,
+        )
+        # 未显式指定编码且无芯片规则时自动探测；显式编码或规则编码始终优先
+        if encoding is None and self.chip_rule is None:
+            layout = replace(layout, encoding=detect_file_encoding(input_file))
+
+        if input_file.stat().st_size == 0:
+            return FileResult(
+                status=STATUS_SKIP,
+                input=str(input_file),
+                output=str(output_dir),
+                reason=REASON_EMPTY_FILE,
+                detail="CSV没有数据行",
+            )
+
         try:
-            info, df = self.csv_handler.read(input_file)
+            info_lines, df = self.csv_handler.read_layout(input_file, layout)
         except Exception as e:
-            return self._error_result(input_file, output_dir, e)
+            reason = classify_exception(e, default=REASON_PROCESS_FAILED)
+            if "header 行超出文件行数" in str(e):
+                reason = REASON_BAD_FORMAT
+            elif "header 之后无数据行" in str(e):
+                reason = REASON_EMPTY_FILE
+            return self._error_result(input_file, output_dir, e, reason=reason)
 
         if df.empty:
             return FileResult(
-                status="SKIP",
+                status=STATUS_SKIP,
                 input=str(input_file),
                 output=str(output_dir),
                 reason=REASON_EMPTY_FILE,
@@ -270,7 +395,13 @@ class DataSplitter:
                     continue
 
                 output_file = output_dir / f"{base_name}_{i + 1:04d}.csv"
-                self.csv_handler.write(output_file, split_df, info)
+                self.csv_handler.write(
+                    output_file,
+                    split_df,
+                    info_lines=info_lines,
+                    delimiter=layout.delimiter,
+                    encoding=layout.encoding,
+                )
                 output_files.append(output_file)
 
                 if verbose:
@@ -287,10 +418,12 @@ class DataSplitter:
         except Exception as e:
             return self._error_result(input_file, output_dir, e)
 
+        detail = f"信息区 {len(info_lines)} 行已回填" if info_lines else ""
         return FileResult(
             status="OK",
             input=str(input_file),
             output=";".join(str(p) for p in output_files),
+            detail=detail,
             rows=len(df),
         )
 
@@ -299,7 +432,7 @@ class DataSplitter:
         input_dir: Union[str, Path],
         output_dir: Union[str, Path],
         by_column: Optional[str] = None,
-        column_value: Union[int, float] = 0,
+        column_value: Optional[Union[int, float]] = 0,
         by_size: Optional[int] = None,
         by_time: Optional[float] = None,
         time_column: Optional[str] = None,
@@ -307,6 +440,10 @@ class DataSplitter:
         verbose: bool = False,
         show_progress: bool = False,
         column_direction: Optional[str] = None,
+        header_row: Optional[int] = None,
+        data_start_row: Optional[int] = None,
+        delimiter: Optional[str] = None,
+        encoding: Optional[str] = None,
     ) -> List[Path]:
         """
         分割目录下所有文件
@@ -321,6 +458,10 @@ class DataSplitter:
             time_column: 时间列名
             filter_name: 文件名过滤（仅处理包含此字符串的文件）
             column_direction: 列预期方向，反向变化时开始新段
+            header_row: 表头行号（1 基），按文件单独解析
+            data_start_row: 数据起始行号
+            delimiter: 分隔符
+            encoding: 编码
             verbose: 详细输出
             show_progress: 是否显示进度条
 
@@ -350,6 +491,10 @@ class DataSplitter:
                     time_column=time_column,
                     verbose=verbose,
                     column_direction=column_direction,
+                    header_row=header_row,
+                    data_start_row=data_start_row,
+                    delimiter=delimiter,
+                    encoding=encoding,
                 )
             except Exception as exc:
                 result = self._error_result(file, file_output_dir, exc)

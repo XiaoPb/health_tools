@@ -94,6 +94,10 @@ classified = run_classify(
     ClassifyRequest(Path("data"), Path("classified"), rule_file="spo2_posture.yaml")
 )
 split = run_split(SplitRequest(Path("data.csv"), Path("split"), by_size=10000))
+# 任意 CSV：表头在第 3 行，前两行作为信息区回填到每个输出文件
+chunked = run_split(
+    SplitRequest(Path("any.csv"), Path("split"), header_row=3, by_size=10000)
+)
 processed = run_process(ProcessRequest(Path("data"), Path("processed"), max_workers=4))
 
 plots = run_plot(

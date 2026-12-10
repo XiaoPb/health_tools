@@ -484,17 +484,47 @@ def run_parse(request: ParseRequest, *, context: Optional[ExecutionContext] = No
 
 
 def run_split(request: SplitRequest, *, context: Optional[ExecutionContext] = None) -> BatchResult:
-    """分割单个 CSV 或目录中的 CSV。"""
-    from health_tools.core.splitter import DataSplitter
+    """分割单个 CSV 或目录中的 CSV。
+
+    给出 ``header_row`` 时，表头之前的行会原样回填到每个输出文件头部；此时必须显式
+    指定分割方式和分割值，不使用 FRAME_ID/0 等隐式默认。
+    """
+    from health_tools.core.splitter import DataSplitter, validate_split_options
     from health_tools.rules.loader import RuleLoader
 
     ctx = _context(context)
     source = _require_path(request.input_path)
+
+    explicit_header = request.header_row is not None and request.header_row > 0
+    by_column = request.by_column
+    column_value = request.column_value
+    # 未显式声明 header 且未给出任何分割模式时，回落到历史默认值 FRAME_ID/0
+    if not explicit_header:
+        no_mode_given = by_column is None and request.by_size is None and request.by_time is None
+        if no_mode_given and by_column is None:
+            by_column = "FRAME_ID"
+        if by_column is not None and column_value is None:
+            column_value = 0
+
+    try:
+        validate_split_options(
+            request.header_row,
+            by_column,
+            request.by_size,
+            column_value,
+            request.by_time,
+            time_column=request.time_column,
+            data_start_row=request.data_start_row,
+        )
+    except ValueError as exc:
+        raise RequestValidationError(str(exc)) from exc
+
     chip_rule = (
         _load_rule(RuleLoader.load_chip_rule, request.chip_name, "芯片")
         if request.chip_name
         else None
     )
+
     splitter = DataSplitter(chip_rule)
     if source.is_file():
         files = [source]
@@ -513,12 +543,16 @@ def run_split(request: SplitRequest, *, context: Optional[ExecutionContext] = No
             result = splitter.split_file_result(
                 path,
                 destination,
-                by_column=request.by_column,
-                column_value=request.column_value,
+                by_column=by_column,
+                column_value=column_value,
                 by_size=request.by_size,
                 by_time=request.by_time,
                 time_column=request.time_column,
                 column_direction=request.column_direction,
+                header_row=request.header_row,
+                data_start_row=request.data_start_row,
+                delimiter=request.delimiter,
+                encoding=request.encoding,
             )
         except Exception as exc:
             from health_tools.utils.reporting import result_from_exception

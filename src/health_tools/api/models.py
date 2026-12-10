@@ -347,13 +347,17 @@ class SplitRequest:
     input_path: Path
     output_path: Path
     chip_name: Optional[str] = None
-    by_column: str = "FRAME_ID"
-    column_value: float = 0
+    by_column: Optional[str] = None
+    column_value: Optional[float] = None
     by_size: Optional[int] = None
     by_time: Optional[float] = None
     time_column: Optional[str] = None
     filter_name: Optional[str] = None
     column_direction: Optional[str] = None
+    header_row: Optional[int] = None
+    data_start_row: Optional[int] = None
+    delimiter: Optional[str] = None
+    encoding: Optional[str] = None
 
 
 @dataclass(frozen=True)
