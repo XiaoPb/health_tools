@@ -1,6 +1,5 @@
 """metrics 命令：增强统计"""
 
-import json
 from datetime import datetime
 from pathlib import Path
 
@@ -11,7 +10,6 @@ from health_tools.core.metrics import (
     compute_profile,
     create_out_by_filter,
     create_snr_filter,
-    get_registry,
     save_metrics_xlsx,
 )
 
@@ -79,7 +77,7 @@ def metrics_cmd(
                     all_results["groups"][group_name] = {}
                 all_results["groups"][group_name].update(metrics)
 
-            click.echo(f"    ✓ 完成")
+            click.echo("    ✓ 完成")
         except ValueError as e:
             click.secho(f"    ✗ 错误: {e}", fg="red")
 
@@ -87,5 +85,5 @@ def metrics_cmd(
     click.echo(f"\n保存结果: {out_path}")
     save_metrics_xlsx(all_results, out_path)
 
-    click.secho(f"\n✓ 增强统计完成！", fg="green")
+    click.secho("\n✓ 增强统计完成！", fg="green")
     click.echo(f"  输出: {out_path}")

@@ -50,9 +50,7 @@ def register_builtin_metrics():
 
     # 注册预设组合
     registry.register_profile("basic", ["mae", "rmse", "within_3"])
-    registry.register_profile(
-        "accuracy", ["mae", "rmse", "within_3", "within_5", "median_error"]
-    )
+    registry.register_profile("accuracy", ["mae", "rmse", "within_3", "within_5", "median_error"])
     registry.register_profile("full", list(registry.list_metrics()))
 
 

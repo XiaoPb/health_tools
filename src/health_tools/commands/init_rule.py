@@ -32,10 +32,10 @@ def scan(raw_dir: str, out: str, sample_size: int):
     click.echo(f"扫描目录: {raw_dir_path}")
     result = scan_raw_files(raw_dir_path, sample_size)
 
-    click.echo(f"\n扫描结果:")
+    click.echo("\n扫描结果:")
     click.echo(f"  文件数: {result['files_scanned']}")
     click.echo(f"  列数: {len(result['columns'])}")
-    click.echo(f"\n列信息:")
+    click.echo("\n列信息:")
     for col in result["columns"][:10]:
         click.echo(f"  - {col['name']} (出现 {col['frequency']} 次)")
 
@@ -47,7 +47,9 @@ def scan(raw_dir: str, out: str, sample_size: int):
 
 
 @init_rule_cmd.command(name="draft")
-@click.option("--scan", "scan_file", type=click.Path(exists=True), required=True, help="扫描结果文件")
+@click.option(
+    "--scan", "scan_file", type=click.Path(exists=True), required=True, help="扫描结果文件"
+)
 @click.option("--chip", type=str, required=True, help="芯片型号（如 gh3036）")
 @click.option("--out", type=click.Path(), default="draft.yaml", help="输出草稿文件")
 def draft(scan_file: str, chip: str, out: str):
@@ -58,7 +60,7 @@ def draft(scan_file: str, chip: str, out: str):
     with open(scan_path, encoding="utf-8") as f:
         scan_result = json.load(f)
 
-    click.echo(f"生成规则草稿...")
+    click.echo("生成规则草稿...")
     draft_data = generate_parse_rule_draft(scan_result, chip)
 
     save_draft(draft_data, out_path, format="yaml")
@@ -73,7 +75,9 @@ def draft(scan_file: str, chip: str, out: str):
 
         answers_file = out_path.with_suffix(".answers.json")
         click.echo(f"\n请编辑答案文件: {answers_file}")
-        click.echo(f"然后运行: ghealth_tool init-rule apply --draft {out_path} --answers {answers_file}")
+        click.echo(
+            f"然后运行: ghealth_tool init-rule apply --draft {out_path} --answers {answers_file}"
+        )
 
         # 创建空答案模板
         answers_template = {q["column"]: "" for q in draft_data["questions"]}
@@ -98,12 +102,12 @@ def apply(draft: str, answers: str, out: str):
 
     answers_data = load_answers(answers_path)
 
-    click.echo(f"应用答案...")
+    click.echo("应用答案...")
     rule = apply_answers(draft_data, answers_data)
 
     save_draft(rule, out_path, format="yaml")
 
     click.secho(f"\n✓ 规则文件已生成: {out_path}", fg="green")
-    click.echo(f"\n列映射:")
+    click.echo("\n列映射:")
     for col in rule["columns"]:
         click.echo(f"  - {col['name']} → {col['role']}")

@@ -2,8 +2,6 @@
 
 from typing import Callable, Dict, List
 
-from .filters import FilterFunc
-
 
 class MetricRegistry:
     """指标注册表"""

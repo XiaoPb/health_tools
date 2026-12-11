@@ -95,9 +95,7 @@ def apply_selection(
     elif config.strategy == SelectionStrategy.SEGMENT_MEDIAN:
         start = config.parameters.get("start_seconds", 0.0)
         end = config.parameters.get("end_seconds", float("inf"))
-        segment = filtered[
-            (filtered[time_col] >= start) & (filtered[time_col] <= end)
-        ]
+        segment = filtered[(filtered[time_col] >= start) & (filtered[time_col] <= end)]
         selected = segment.groupby(level=0)[value_col].median().to_frame()
 
     else:

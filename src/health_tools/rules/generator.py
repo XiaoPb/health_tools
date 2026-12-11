@@ -5,7 +5,7 @@
 
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Dict
 
 import yaml
 
@@ -87,8 +87,8 @@ def scan_raw_files(raw_dir: Path, sample_size: int = 5) -> Dict:
     Returns:
         扫描结果字典
     """
-    import pandas as pd
     import chardet
+    import pandas as pd
 
     csv_files = list(raw_dir.glob("**/*.csv"))[:sample_size]
 
@@ -113,9 +113,7 @@ def scan_raw_files(raw_dir: Path, sample_size: int = 5) -> Dict:
             for col in df.columns:
                 column_counts[col] = column_counts.get(col, 0) + 1
         except Exception as e:
-            result.setdefault("errors", []).append(
-                {"file": csv_file.name, "error": str(e)}
-            )
+            result.setdefault("errors", []).append({"file": csv_file.name, "error": str(e)})
 
     # 按出现频率排序
     result["columns"] = [

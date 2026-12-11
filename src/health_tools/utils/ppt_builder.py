@@ -3,12 +3,11 @@
 提供基于模板的 PowerPoint 报告生成功能。
 """
 
-import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from pptx import Presentation
-from pptx.util import Inches, Pt
+from pptx.util import Inches
 
 
 class PPTBuilder:
@@ -55,9 +54,7 @@ class PPTBuilder:
             p.text = item
             p.level = 0
 
-    def add_table_slide(
-        self, title: str, headers: List[str], rows: List[List[str]]
-    ) -> None:
+    def add_table_slide(self, title: str, headers: List[str], rows: List[List[str]]) -> None:
         """添加表格页
 
         Args:
@@ -78,9 +75,7 @@ class PPTBuilder:
         width = Inches(8)
         height = Inches(4)
 
-        table = slide.shapes.add_table(
-            num_rows, num_cols, left, top, width, height
-        ).table
+        table = slide.shapes.add_table(num_rows, num_cols, left, top, width, height).table
 
         # 设置表头
         for col_idx, header in enumerate(headers):

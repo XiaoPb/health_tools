@@ -1,12 +1,10 @@
 """增强统计引擎 - Excel 报表"""
 
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict
 
-import pandas as pd
 from openpyxl import Workbook
-from openpyxl.styles import Alignment, Font, PatternFill
-from openpyxl.utils.dataframe import dataframe_to_rows
+from openpyxl.styles import Font, PatternFill
 
 
 def save_metrics_xlsx(results: Dict[str, Any], output_path: Path) -> None:

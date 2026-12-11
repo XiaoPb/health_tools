@@ -4,7 +4,6 @@ from typing import Callable
 
 import pandas as pd
 
-
 FilterFunc = Callable[[pd.DataFrame], pd.Series]
 
 
