@@ -32,6 +32,8 @@ python -c "import health_tools; print(health_tools.__file__)"
 - **spo2-pipeline**：血氧（SpO2）离线跑库完整流程
 - **hr-pipeline**：心率（HR）离线跑库完整流程
 
+完整清单与元数据见 [Skills 说明](.agents/skills/README.md)。
+
 #### Skills 安装方式
 
 **方式一：AI Agent 自动安装（推荐）**
@@ -61,15 +63,15 @@ python scripts/spo2_pipeline.py --help
 
 #### Skills 文档
 
-每个 skill 都有完整的文档：
+每个 skill 的配置项、入口脚本和依赖声明见各自的 `skill.yaml`：
 
-- [SPO2 Pipeline](.agents/skills/spo2-pipeline/SKILL.md)
-- [HR Pipeline](.agents/skills/hr-pipeline/SKILL.md)
+- [SPO2 Pipeline 元数据](.agents/skills/spo2-pipeline/skill.yaml)
+- [HR Pipeline 元数据](.agents/skills/hr-pipeline/skill.yaml)
 
-快速开始指南：
+示例配置文件：
 
-- [SPO2 快速开始](.agents/skills/spo2-pipeline/QUICKSTART.md)
-- [HR 快速开始](.agents/skills/hr-pipeline/QUICKSTART.md)
+- [SPO2 示例配置](.agents/skills/spo2-pipeline/configs/pipeline_example.yaml)
+- [HR 示例配置](.agents/skills/hr-pipeline/configs/pipeline_example.yaml)
 
 ## 快速开始
 
@@ -114,8 +116,8 @@ chip 规则列名一致；未匹配列会补 0。当前 `parse --chip` 不能替
 | `offline` | 无 | 调用离线算法、整理结果并评估 | [offline](docs/cmd_offline.md) |
 | `check` | `chk` | 检查范围、帧、居中、Ipd、ACC 和时间戳 | [check](docs/cmd_check.md) |
 | `analyze` | `ana` | 编排检查、评估、PSD 诊断并生成报告；`--type hrv` 做 RRI 分段对齐与达标分析 | [analyze](docs/cmd_analyze.md) |
-| `init-rule` | 无 | 规则辅助生成（扫描→草稿→应用）| *新功能 v1.5.0+* |
-| `metrics` | 无 | 增强统计分析 | *新功能 v1.5.0+* |
+| `init-rule` | 无 | 规则辅助生成（扫描→草稿→应用）| *v0.5.22+* |
+| `metrics` | 无 | 增强统计分析 | *v0.5.22+* |
 
 完整命令索引见 [命令说明](docs/commands.md)。
 
@@ -185,8 +187,10 @@ ghealth_tool offline -i data/ -c gh3220 --versions version_a,version_b
 使用 `ghealth_tool config --show` 查看当前生效配置。详细优先级和离线版本配置见
 [config 命令](docs/cmd_config.md)。
 
-## 新功能（v1.5.0）
+## 新功能（v0.5.22）
 
+- ✨ `split` 支持任意结构 CSV：`--header-row` 指定表头行，表头之上所有行作为信息区
+  原样回填到每个输出文件；新增 `--data-start-row`、`--delimiter`、`--encoding`
 - ✨ 数据选择/取值策略（`health_tools.utils.selection`）
 - ✨ 规则辅助生成（`ghealth_tool init-rule`）
 - ✨ PPT 报告生成（通过 Skills）
@@ -201,8 +205,7 @@ ghealth_tool offline -i data/ -c gh3220 --versions version_a,version_b
 - [架构说明](docs/architecture.md)
 - [Python API 使用指南](docs/api_usage.md)
 - [Python API 架构](docs/api_architecture.md)
-- [Skills 使用指南](docs/skills_usage.md)
-- [Skills 开发指南](docs/skills_development.md)
+- [Skills 说明](.agents/skills/README.md)
 - [变更记录](CHANGELOG.md)
 
 ## 开发
