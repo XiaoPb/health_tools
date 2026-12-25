@@ -29,8 +29,19 @@ def candidates(root: Path):
     ]
 
 
-def _pick(root, pattern, explicit):
-    matches = [explicit.resolve()] if explicit else discover(root, pattern)
+def _pick(root, pattern, explicit, config):
+    matches = [explicit.resolve()] if explicit else discover(root.resolve(), pattern)
+    if not explicit and len(matches) > 1:
+        # 先找配置所在目录，再逐级向上找同一工具包中的文件。
+        for parent in config.resolve().parents:
+            nearby = [p for p in matches if p.is_relative_to(parent)]
+            if nearby:
+                matches = nearby
+                break
+        version = config.stem.rsplit("_", 1)[-1].casefold()
+        same_version = [p for p in matches if p.stem.casefold().endswith("_" + version)]
+        if same_version:
+            matches = same_version
     if len(matches) != 1 or not matches[0].is_file():
         raise RequestValidationError(f"请唯一指定 {pattern}: {matches}")
     return matches[0]
@@ -54,28 +65,69 @@ def _scalar(value):
         return str(int(value, 16))
     if re.fullmatch(r"[+-]?\d+", value):
         return str(int(value))
-    if not value:
-        raise RequestValidationError("TEE 参数不能为空")
-    return value
+    if re.fullmatch(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[Ee][+-]?\d+)?", value):
+        return value
+    raise RequestValidationError(f"无法解析 TEE 数值: {value}")
 
 
-def build_arguments(request: OfflineRequest, config: Path, output: Path):
+def _without_comments(path):
+    return re.sub(r"/\*.*?\*/|//[^\n]*", " ", _read(path), flags=re.S)
+
+
+def _fields(debug, config):
+    groups = []
+    body = _without_comments(config)
+    if re.search(r"\bexternal_cfg\b", body):
+        blocks = re.findall(r"\bexternal_cfg\s*=\s*\{([^{}]*)\}", body)
+        if len(blocks) != 1:
+            raise RequestValidationError(f"无法确定唯一 external_cfg: {config}")
+        body = blocks[0]
+    for path, lines, prefix in (
+        (debug, _without_comments(debug).splitlines(), ""),
+        (config, body.rstrip().removesuffix(",").split(","), r"\."),
+    ):
+        fields = {}
+        for line in lines:
+            line = line.strip()
+            if path == debug and (line.startswith("#") or "=" not in line):
+                continue
+            match = re.fullmatch(prefix + r"([A-Za-z_]\w*)\s*=\s*(.+)", line)
+            if not match or match[1] in fields:
+                raise RequestValidationError(f"TEE 字段格式错误或重复: {path.name} {line[:80]}")
+            fields[match[1]] = _scalar(match[2])
+        if not fields:
+            raise RequestValidationError(f"未找到 TEE 参数: {path}")
+        groups.append(fields)
+    return groups
+
+
+def _check_log(log, argc, algo_count):
+    with log.open("rb") as stream:
+        for line in stream:
+            for pattern, expected in (
+                (rb"need para num\s*[:=]\s*(\d+)", argc),
+                (rb"imported algo config.*?num\s*=\s*(\d+)", algo_count),
+            ):
+                match = re.search(pattern, line, re.I)
+                if match and int(match[1]) != expected:
+                    return f"TEE 参数数量不符，文件计算为 {expected}，工具报告为 {int(match[1])}"
+    return ""
+
+
+def _plan(request: OfflineRequest, config: Path, output: Path):
     root = request.tool_root
-    exe = _pick(root, "TEE_Algorithm.exe", request.tee_exe)
-    net = _pick(root, "goodix_spo2_net*.c", request.tee_net)
-    debug = _pick(root, "debug_para*.txt", request.tee_debug)
-    debug_items = [
-        line.strip().split("=", 1)
-        for line in _read(debug).splitlines()
-        if "=" in line and not line.strip().startswith(("#", "//"))
-    ]
-    algo_items = re.findall(r"\.([A-Za-z0-9_]+)\s*=\s*([^,]+),", _read(config))
-    if len(debug_items) != 35 or len(algo_items) != 33:
-        raise RequestValidationError(
-            f"调试及算法字段应为 35/33，实际 {len(debug_items)}/{len(algo_items)}"
-        )
-    fields = [(key.strip(), _scalar(value)) for key, value in debug_items + algo_items]
-    overrides = {} if request.tee_raw else {key: str(value) for key, value in _UI.items()}
+    exe = _pick(root, "TEE_Algorithm.exe", request.tee_exe, config)
+    net = _pick(root, "goodix_spo2_net*.c", request.tee_net, config)
+    debug = _pick(root, "debug_para*.txt", request.tee_debug, config)
+    debug_items, algo_items = _fields(debug, config)
+    fields = list(debug_items.items()) + list(algo_items.items())
+    overrides = (
+        {}
+        if request.tee_raw
+        else {
+            key: str(value) for key, value in _UI.items() if key in debug_items or key in algo_items
+        }
+    )
     for entry in request.tee_overrides:
         key, sep, value = entry.partition("=")
         if not sep:
@@ -94,7 +146,17 @@ def build_arguments(request: OfflineRequest, config: Path, output: Path):
     if request.input_path is None:
         raise RequestValidationError("缺少输入目录")
     argv = [str(exe), str(request.input_path.resolve()), str(output.resolve()), str(net)]
-    return argv + [value for _, value in fields]
+    return argv + [value for _, value in fields], {
+        "debug": str(debug),
+        "debug_sha256": file_hash(debug),
+        "debug_fields": list(debug_items),
+        "algo_fields": list(algo_items),
+        "argc": len(argv) + len(fields),
+    }
+
+
+def build_arguments(request: OfflineRequest, config: Path, output: Path):
+    return _plan(request, config, output)[0]
 
 
 def _sta_sections(path):
@@ -143,17 +205,18 @@ def run_tee(request, ctx):
         selected = options if len(options) == 1 else []
     if not selected or len({p.stem.casefold() for p in selected}) != len(selected):
         raise RequestValidationError("请指定唯一版本或选择全部版本")
-    plans = [(p, output / p.stem, build_arguments(request, p, output / p.stem)) for p in selected]
-    if any(folder.exists() for _, folder, _ in plans):
+    plans = [(p, output / p.stem, *_plan(request, p, output / p.stem)) for p in selected]
+    if any(folder.exists() for _, folder, _, _ in plans):
         raise RequestValidationError("版本输出目录已存在，请指定新目录")
     items, artifacts, logs = [], [], []
     source = request.input_path.resolve()
     originals = {str(p.relative_to(source)): file_hash(p) for p in source.rglob("*") if p.is_file()}
-    for config, folder, argv in plans:
+    for config, folder, argv, metadata in plans:
         ctx.check_cancelled("run")
         folder.mkdir(parents=True, exist_ok=False)
         manifest = folder / "tee.json"
         info = {
+            **metadata,
             "argv": argv,
             "config": str(config),
             "config_sha256": file_hash(config),
@@ -189,6 +252,8 @@ def run_tee(request, ctx):
                 info["returncode"] = process.returncode
                 if process.returncode:
                     reason = f"退出码 {process.returncode}"
+                else:
+                    reason = _check_log(log, len(argv), len(metadata["algo_fields"]))
             except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
                 reason = f"TEE 执行失败: {exc}"
             for key, pattern in zip(("result", "sta"), info["expected"]):

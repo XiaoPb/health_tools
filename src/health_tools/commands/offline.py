@@ -62,7 +62,7 @@ TIMEOUT_SECONDS_PER_EXTRA_FILE = 20
 @click.option("--tee-debug", type=click.Path(path_type=Path), help="调试参数文件")
 @click.option("--tee-exe", type=click.Path(path_type=Path), help="指定 TEE 可执行文件")
 @click.option("--tee-set", "tee_overrides", multiple=True, help="字段或参数序号=值")
-@click.option("--tee-raw", is_flag=True, help="关闭历史界面参数覆盖")
+@click.option("--tee-raw/--tee-ui", default=True, help="默认按文件读取，--tee-ui 启用历史界面覆盖")
 @click.option("--dry-run", is_flag=True, help="仅生成 TEE 参数清单")
 @click.option("--preflight", is_flag=True, help="仅校验输入并输出清单")
 @click.option("--quarantine", is_flag=True, help="显式移动不合规及算法失败文件")

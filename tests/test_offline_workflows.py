@@ -68,7 +68,13 @@ def test_tee_versions(tmp_path, monkeypatch):
         return SimpleNamespace(returncode=0 if len(called) == 1 else 2)
 
     monkeypatch.setattr("health_tools.api.offline_tee.subprocess.run", runner)
-    options = dict(input_path=source, tool_root=root, all_versions=True, tee_overrides=("39=11b",))
+    options = dict(
+        input_path=source,
+        tool_root=root,
+        all_versions=True,
+        tee_raw=False,
+        tee_overrides=("39=11b",),
+    )
     preview = run_offline(OfflineRequest(**options, output_path=tmp_path / "preview", dry_run=True))
     assert not called
     args = json.loads(preview.batch.artifacts[0].read_text(encoding="utf8"))["argv"]
@@ -150,3 +156,69 @@ def test_spo2_calibration(tmp_path):
         assert levels.loc["td", "error_count"] == (2 if confirm else 0)
         assert (output / "0" / "calibration.png").exists()
         assert (output / "signal.png").exists()
+
+
+def test_tee_dynamic_fields(tmp_path, monkeypatch):
+    root = tmp_path / "tool"
+    root.mkdir()
+    source = tmp_path / "input"
+    source.mkdir()
+    (root / "TEE_Algorithm.exe").touch()
+    (root / "goodix_spo2_net.c").touch()
+    (root / "debug_para.txt").write_text("bit_ctr=71\n//unused=9\nother=-1")
+    for version, count in enumerate((28, 31, 33)):
+        body = ",\n".join(f".a{i}={i}" for i in range(count))
+        (root / f"goodix_spo2_config_v{version}.c").write_text(
+            "/* .ignored=17, */ const cfg external_cfg = {\n"
+            + body
+            + " // final\n};\nint x[]={1,2};"
+        )
+
+    def runner(argv, **kwargs):
+        assert argv[4:6] == ["71", "-1"]
+        assert argv[6:] == list(map(str, range(len(argv) - 6)))
+        (Path(argv[2]) / "a_result.csv").touch()
+        kwargs["stdout"].write(b"need para num:34\nimported algo config : (num=28)")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr("health_tools.api.offline_tee.subprocess.run", runner)
+    req = OfflineRequest(
+        input_path=source, tool_root=root, all_versions=True, output_path=tmp_path / "out"
+    )
+    result = run_offline(req)
+    assert result.batch.fail_count == 2
+    records = [
+        json.loads(p.read_text("utf8")) for p in sorted((tmp_path / "out").rglob("tee.json"))
+    ]
+    assert [r["argc"] for r in records] == [34, 37, 39]
+    assert records[0]["algo_fields"][-1] == "a27"
+    assert "数量不符" in records[1]["error"]
+
+
+def test_tee_version_specific_files(tmp_path):
+    root = tmp_path / "tool"
+    source = tmp_path / "input"
+    source.mkdir()
+    for i in (1, 2):
+        package = root / str(i)
+        package.mkdir(parents=True)
+        (package / "TEE_Algorithm.exe").touch()
+        (package / "goodix_spo2_net.c").touch()
+        (package / "debug_para.txt").write_text("\n".join(f"k{j}={j}" for j in range(i)))
+        (package / f"goodix_spo2_config_v{i}.c").write_text(f".last={i}")
+    result = run_offline(
+        OfflineRequest(
+            input_path=source,
+            tool_root=root,
+            all_versions=True,
+            output_path=tmp_path / "out",
+            dry_run=True,
+        )
+    )
+    assert result.batch.fail_count == 0
+    for i, p in enumerate(sorted(result.batch.artifacts), 1):
+        record = json.loads(p.read_text("utf8"))
+        argv = record["argv"]
+        assert argv[4:] == list(map(str, range(i + 1)))
+        for path in (argv[0], argv[3], record["debug"]):
+            assert Path(path).parent == root / str(i)

@@ -475,7 +475,7 @@ class OfflineRequest:
     tee_debug: Optional[Path] = None
     tee_exe: Optional[Path] = None
     tee_overrides: Tuple[str, ...] = ()
-    tee_raw: bool = False
+    tee_raw: bool = True
     dry_run: bool = False
     spo2_charts: bool = False
     signal_path: Optional[Path] = None
