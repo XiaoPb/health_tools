@@ -189,7 +189,14 @@ ghealth_tool offline -i data/ -c gh3220 --versions version_a,version_b
 使用 `ghealth_tool config --show` 查看当前生效配置。详细优先级和离线版本配置见
 [config 命令](docs/cmd_config.md)。
 
-## 新功能（v0.5.22）
+## 新功能（v0.6.0）
+
+- [preflight](docs/cmd_preflight.md) 检查测试分段、参考数据、时间对齐与复现条件。
+- [offline](docs/cmd_offline.md) 默认只读预检，支持血氧 TEE 多版本跑库。每版按配置文件生成参数，历史界面覆盖需显式指定 `--tee-ui`。
+- [metrics](docs/cmd_metrics.md) 支持多来源汇总、点测出值率、血氧版本对照和 VSHB 手级复核。
+- [Python API](docs/api_usage.md) 支持分阶段分析、转换核验及报告交付。
+
+### v0.5.22
 
 - ✨ `split` 支持任意结构 CSV：`--header-row` 指定表头行，表头之上所有行作为信息区
   原样回填到每个输出文件；新增 `--data-start-row`、`--delimiter`、`--encoding`

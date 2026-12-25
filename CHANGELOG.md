@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-25
+
+### 新增
+- 增加 `sessionize` 和 `preflight`，按测试段核对帧连续性、有效参考、时序对齐和复现条件。
+- 支持多来源点测统计、血氧版本对照、VSHB 手级复核、静止窗信号检查及 HRV 逐拍追溯。
+- 支持血氧 TEE 参数预览、隔离执行、标定图表及工具反馈的参数数量核验。
+- 扩展 Python API，提供转换映射核验、运行清单和 Markdown、Excel、PPT 报告。
+
+### 行为变化
+- 离线输入预检默认保留原文件，移动异常输入需显式指定 `--quarantine`。
+- TEE 默认按各版本文件顺序和值生成参数。需要历史界面参数时使用 `--tee-ui`。
+
+### 修复
+- 统一原始分析、辅助检查和评估使用的配对列，修正血氧报告单位及检查结论。
+
 ## [0.5.5] - 2026-07-25
 
 ### Fixed
