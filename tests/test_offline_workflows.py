@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pandas as pd
@@ -44,6 +45,7 @@ def test_tee_versions(tmp_path, monkeypatch):
     root.mkdir()
     source = tmp_path / "input path"
     source.mkdir()
+    (source / "sample.csv").write_text("original")
     (root / "TEE_Algorithm.exe").touch()
     (root / "goodix_spo2_net.c").touch()
     keys = ["bit_ctr", "accx", "accy", "accz", "ctr_en_flg"] + [f"key{i}" for i in range(5, 35)]
@@ -57,9 +59,12 @@ def test_tee_versions(tmp_path, monkeypatch):
 
     def runner(argv, **kwargs):
         called.append(argv)
+        assert Path(argv[1]) != source
+        assert (Path(argv[1]) / "sample.csv").read_text() == "original"
+        (Path(argv[1]) / "sample.csv").write_text("changed")
         folder = tmp_path / "out" / f"goodix_spo2_config_v{3 if len(called)==1 else 7}"
         (folder / "a_result.csv").touch()
-        (folder / "sta_performance_gather_test.csv").touch()
+        (folder / "sta_performance_gather_test.csv").write_text("## performance ##\nMAE,4\n")
         return SimpleNamespace(returncode=0 if len(called) == 1 else 2)
 
     monkeypatch.setattr("health_tools.api.offline_tee.subprocess.run", runner)
@@ -85,6 +90,8 @@ def test_tee_versions(tmp_path, monkeypatch):
         (tmp_path / "out" / "goodix_spo2_config_v3" / "tee.json").read_text(encoding="utf8")
     )
     assert record["sta"] == record["result"] == 1
+    assert (source / "sample.csv").read_text() == "original"
+    assert record["sta_sections"]["sta_performance_gather_test.csv"]["performance"] == ["MAE,4"]
 
 
 def test_convert_answers(tmp_path):

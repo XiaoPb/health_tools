@@ -205,3 +205,7 @@ ghealth_tool convert -i source.csv -c gh3036 --workflow check -r rule.yaml -o ch
 含义，再将 `confirmed` 设为 true。原始哈希变化时须重新核对。试转检查映射列、芯片、
 对齐、分段和 int32 输出。使用 `forward_fill` 时必须提供明确的 `split` 配置。
 check 输出源文件、规则和转换数据的 SHA-256、每段行数、补零列以及前五行样本。
+
+试转清单的 row_mapping 按段记录源数据和目标数据的起始行（从 1 起）、长度及重复展开参数。
+行映射表示输出行的位置。配置重复展开的列须在该段内按重复倍数回查原始取值。
+已映射 FRAME_ID 时，前向填充段内存在断帧将拒绝试转。

@@ -8,3 +8,5 @@ ghealth_tool sessionize -i raw.csv -o segments.json --test-id A --skiprows 1 --f
 只有明确的重启标志 1 或 true 才开始新测试。模数用于识别正常回绕，缺口、重复、倒序、异常步长、时间跳变均保留原行并断段。
 容许缺帧仅设置 tolerated，复现仍要求完整。输出 start_row 包含、end_row 不包含，均从 0 起算。wrap_rows 记录正常回绕。
 Python 入口为 `health_tools.api.sessionize(frame, test_id, ...)`，不提供的帧或时间列可设为 None。
+
+输入选项为 `-i/--input`，输出选项为 `-o/--output`。

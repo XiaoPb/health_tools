@@ -168,6 +168,44 @@ def _align(case, root, data, segments, inputs, executor):
     return result, rows
 
 
+def _trial_conversion(case, root, data, segments, inputs, reference):
+    from health_tools.api.convert_workflow import check_rule
+    from health_tools.rules.loader import RuleLoader
+
+    spec = case["conversion"]
+    chip = RuleLoader.load_chip_rule(spec["chip"])
+    if list(data.columns) == chip.columns:
+        return {"state": "not_needed", "rows": len(data)}
+    if spec.get("confirmed") is not True or spec.get("source_hash") != inputs[case["file"]]:
+        raise ValueError("需确认当前源文件的列映射和哈希")
+    path = (root / spec["rule"]).resolve()
+    inputs[spec["rule"]] = digest(path)
+    rule = RuleLoader.load_convert_rule(str(path))
+    if rule.target_chip != chip.chip:
+        raise ValueError("转换目标芯片冲突")
+    mapping = rule.column_mapping or dict(zip(rule.source_columns, rule.target_columns))
+    if rule.extra_source:
+        raise ValueError("额外文件映射需先单独执行 convert 工作流验证")
+    targets = set(mapping.values()) | set(rule.computed)
+    if any(k.startswith("REF_RESULT") for k in targets):
+        if reference["state"] != "completed" or case["reference"].get("file"):
+            raise ValueError("转换依赖尚未确认的同表金标映射")
+        if not mapping.get(case["reference"]["column"], "").startswith("REF_RESULT"):
+            raise ValueError("规则与已确认的金标来源冲突")
+    if any(k.startswith("ALGO_RESULT") for k in targets) and not mapping.get(
+        case.get("prediction"), ""
+    ).startswith("ALGO_RESULT"):
+        raise ValueError("规则与已确认的算法来源冲突")
+    trial = check_rule(root / case["file"], rule, chip)
+    if trial["rows"] != len(data):
+        raise ValueError("试转行数不匹配")
+    if rule.forward_fill or rule.expand_repeat:
+        starts = {block["source_first"] - 1 for block in trial["row_mapping"]}
+        if any(segment["start_row"] not in starts for segment in segments):
+            raise ValueError("禁止跨断点填充或展开")
+    return dict(state="completed", rule_hash=inputs[spec["rule"]], **trial)
+
+
 def _record(case, root, inputs, executor, tables):
     test_id = case["test_id"]
     data = _read(root, case, inputs)
@@ -217,6 +255,14 @@ def _record(case, root, inputs, executor, tables):
                 result["state"] = "partial"
         except (ValueError, TypeError, KeyError, OSError, ArithmeticError) as exc:
             result.update(state="partial", reference=dict(state="blocked", reason=str(exc)))
+    if "conversion" in case:
+        try:
+            result["conversion"] = _trial_conversion(
+                case, root, data, segments, inputs, result["reference"]
+            )
+            result["allowed"].append("conversion")
+        except Exception as exc:
+            result.update(state="partial", conversion=dict(state="blocked", reason=str(exc)))
     if "alignment" in case:
         try:
             summary, rows = _align(case, root, data, segments, inputs, executor)
@@ -241,9 +287,12 @@ def run_preflight(contract: Path, output: Path, *, executor=None, resume=False):
     cases = spec["tests"]
     if not isinstance(cases, list) or not cases:
         raise ValueError("测试列表不能为空")
-    ids = [(case["test_id"], case["metric"]) for case in cases]
-    if len(ids) != len(set(ids)):
-        raise ValueError("测试与指标组合重复")
+    if any(not isinstance(case, dict) for case in cases):
+        raise ValueError("测试项须为对象")
+    ids = [(str(case.get("test_id", "")), str(case.get("metric", ""))) for case in cases]
+    from collections import Counter
+
+    occurrences = Counter(ids)
     manifest_path = output / "manifest.json"
     fingerprint = digest(contract)
     if output.exists() and any(output.iterdir()):
@@ -263,17 +312,21 @@ def run_preflight(contract: Path, output: Path, *, executor=None, resume=False):
     inputs: dict[str, str] = {}
     tables: dict[str, list] = {name: [] for name in ("segments", "reference_mapping", "alignment")}
     records = []
-    for case in cases:
+    for index, case in enumerate(cases):
         before = {name: len(rows) for name, rows in tables.items()}
         try:
+            if not all(ids[index]) or occurrences[ids[index]] != 1:
+                raise ValueError("测试编号或指标缺失，或组合重复")
             result = _record(case, root, inputs, executor, tables)
         except (ValueError, TypeError, KeyError, OSError, ArithmeticError) as exc:
             result = dict(
-                test_id=case["test_id"], metric=case["metric"], state="failed", reason=str(exc)
+                test_id=ids[index][0], metric=ids[index][1], state="failed", reason=str(exc)
             )
         for name, rows in tables.items():
             for row in rows[before[name] :]:
                 row["metric"] = case["metric"]
+        if result["state"] != "completed":
+            result["next_step"] = "核对失败项及来源，保留其他分支结果后按测试重新验证"
         records.append(result)
     for name, rows in tables.items():
         if rows:

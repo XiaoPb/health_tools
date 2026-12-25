@@ -20,3 +20,12 @@ Python 入口为 `health_tools.api.run_preflight(contract, output, executor=None
 - alignment.online 指定 key、value 列。复用时 alignment.offline 提供 file、key、value 以及 provenance，其中 source 标明来源，target 复制实际跑库配置，input_hash、output_hash 为文件 SHA-256。API 也可传执行器，接收原始数据副本及目标配置，返回 (键, 值, 行号) 序列。没有执行器或已核实产物时暂停复现。不会自行搜索时延或启动未知程序。
 - alignment.comparison 可指定 delay 和 delay_source。离线键减去固定延迟与在线配对。HR、SpO2、PPI、RRI 容差为 1，单位依次为 bpm、百分点、ms、ms。其他指标必须指定 unit 和 tolerance。详见 [可运行测试](../tests/test_preflight.py)。
 - preflight.json 给出分支状态和判定，segments.csv、reference_mapping.csv、alignment.csv 保留分段、参考和复现证据。manifest.json 记录版本、输入和产物哈希与分母。仅当整批执行完整、合同与文件哈希均一致时可用 `--resume` 复用，其他情况使用新目录。失败的业务判定仍为失败。
+
+输入选项为 `-i/--input`，输出选项为 `-o/--output`。
+
+## 按需试转
+
+可选 conversion 包含 chip、rule、confirmed 和 source_hash。表头与目标芯片列序一致时直接复用。
+其他输入只有在显式确认、原始文件哈希一致且来源列可核实时才执行内存试转，输出行映射和目标摘要。
+REF 映射需完整核实同表参考。跨文件对齐须先用 [convert 工作流](cmd_convert.md) 单独检查。
+缺少证据时只暂停依赖该映射的分支。试转本身不授予复现资格。

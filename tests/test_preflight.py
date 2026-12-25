@@ -279,3 +279,33 @@ def test_reference_time_scale_and_duplicates(tmp_path):
     result = _run(tmp_path, [case])[0]["reference"]
     assert result["samples"] == 1 and result["mae"] == "0"
     assert result["counts"] == {"paired": 1, "ambiguous": 1, "invalid_reference": 1}
+
+
+def test_conversion_contract_and_independent_replay(tmp_path):
+    from health_tools.api.preflight import digest
+
+    case = _case(tmp_path)
+    (tmp_path / "map.yaml").write_text(
+        "target_chip: gh3036\ncolumn_mapping: {f: FRAME_ID, p: ALGO_RESULT0}\n"
+    )
+    case["conversion"] = dict(
+        chip="gh3036", confirmed=True, source_hash=digest(tmp_path / "raw.csv"), rule="map.yaml"
+    )
+    records = _run(tmp_path, [case, {}, dict(case, test_id="B", prediction="r")])
+    assert records[0]["conversion"]["state"] == "completed"
+    assert records[0]["conversion"]["row_mapping"][0]["rows"] == 3
+    assert records[1]["state"] == "failed"
+    assert records[2]["conversion"]["state"] == "blocked"
+
+
+def test_matching_input_skips_conversion(tmp_path, monkeypatch):
+    from health_tools.rules.loader import RuleLoader
+
+    chip = RuleLoader.load_chip_rule("gh3036")
+    data = pd.DataFrame(0, index=[0], columns=chip.columns)
+    data.to_csv(tmp_path / "source.csv", index=False)
+    monkeypatch.setattr(
+        "health_tools.api.convert_workflow.check_rule", lambda *args: pytest.fail("不能试转")
+    )
+    case = dict(test_id="test", metric="spo2", file="source.csv", conversion=dict(chip="gh3036"))
+    assert _run(tmp_path, [case])[0]["conversion"]["state"] == "not_needed"

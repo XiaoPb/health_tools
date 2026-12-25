@@ -2,12 +2,15 @@
 
 import json
 import re
+import shutil
 import subprocess
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from health_tools.api.errors import RequestValidationError
 from health_tools.api.models import ItemResult, ItemStatus, OfflineRequest, OfflineResult
 from health_tools.api.operations import _batch
+from health_tools.core.offline_input_filter import file_hash
 
 _UI = {"bit_ctr": 69, "accx": 3, "accy": 4, "accz": 5, "ctr_en_flg": 0}
 
@@ -94,6 +97,18 @@ def build_arguments(request: OfflineRequest, config: Path, output: Path):
     return argv + [value for _, value in fields]
 
 
+def _sta_sections(path):
+    sections = {}
+    section = "未分组"
+    for line in _read(path).splitlines():
+        marker = re.fullmatch(r"[*#=]+\s*(.+?)\s*[*#=]+\s*:?", line.strip())
+        if marker:
+            section = marker[1].strip().rstrip(":")
+        elif line.strip():
+            sections.setdefault(section, []).append(line)
+    return sections
+
+
 def run_tee(request, ctx):
     root = request.tool_root.resolve()
     options = candidates(root)
@@ -132,6 +147,8 @@ def run_tee(request, ctx):
     if any(folder.exists() for _, folder, _ in plans):
         raise RequestValidationError("版本输出目录已存在，请指定新目录")
     items, artifacts, logs = [], [], []
+    source = request.input_path.resolve()
+    originals = {str(p.relative_to(source)): file_hash(p) for p in source.rglob("*") if p.is_file()}
     for config, folder, argv in plans:
         ctx.check_cancelled("run")
         folder.mkdir(parents=True, exist_ok=False)
@@ -139,6 +156,10 @@ def run_tee(request, ctx):
         info = {
             "argv": argv,
             "config": str(config),
+            "config_sha256": file_hash(config),
+            "exe_sha256": file_hash(Path(argv[0])),
+            "net_sha256": file_hash(Path(argv[3])),
+            "inputs": originals,
             "dry_run": request.dry_run,
             "expected": ["*_result.csv", "sta_performance*.csv"],
         }
@@ -147,9 +168,19 @@ def run_tee(request, ctx):
             log = folder / "tee.log"
             logs.append(log)
             try:
-                with log.open("wb") as stream:
+                with TemporaryDirectory(dir=output) as temp, log.open("wb") as stream:
+                    isolated = Path(temp) / "input"
+                    shutil.copytree(source, isolated)
+                    if {
+                        str(p.relative_to(isolated)): file_hash(p)
+                        for p in isolated.rglob("*")
+                        if p.is_file()
+                    } != originals:
+                        raise ValueError("预检后输入发生变化")
+                    command = [argv[0], str(isolated), *argv[2:]]
+                    info["executed_argv"] = command
                     process = subprocess.run(
-                        argv,
+                        command,
                         cwd=Path(argv[0]).parent,
                         stdout=stream,
                         stderr=subprocess.STDOUT,
@@ -158,12 +189,19 @@ def run_tee(request, ctx):
                 info["returncode"] = process.returncode
                 if process.returncode:
                     reason = f"退出码 {process.returncode}"
-            except (OSError, subprocess.TimeoutExpired) as exc:
+            except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
                 reason = f"TEE 执行失败: {exc}"
             for key, pattern in zip(("result", "sta"), info["expected"]):
                 paths = sorted(folder.rglob(pattern))
                 artifacts.extend(paths)
                 info[key] = len(paths)
+                if key == "sta":
+                    try:
+                        info["sta_sections"] = {
+                            str(p.relative_to(folder)): _sta_sections(p) for p in paths
+                        }
+                    except (OSError, UnicodeError) as exc:
+                        reason = reason or f"sta 文件读取失败: {exc}"
             if not info["result"] and not reason:
                 reason = "没有结果 CSV"
         info["error"] = reason

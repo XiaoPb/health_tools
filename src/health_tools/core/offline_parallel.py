@@ -113,7 +113,7 @@ def discover_offline_tasks(input_dir: Path) -> List[OfflineTask]:
             input_dir=path,
             relative_dir=Path(path.name),
         )
-        for index, path in enumerate(candidates)
+        for index, path in enumerate(candidates, start=len(root))
     ]
 
 

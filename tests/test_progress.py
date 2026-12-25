@@ -333,7 +333,7 @@ def test_offline_parallel_child_directories_run_before_merge_plot_and_accuracy(
     root_csv.write_text("x\n1\n", encoding="utf-8")
     events = []
     captured = {}
-    runner_ids = []
+    runners = []
 
     def fake_run_tasks(tasks, runner_factory, input_root, **kwargs):
         captured["tasks"] = tasks
@@ -341,7 +341,7 @@ def test_offline_parallel_child_directories_run_before_merge_plot_and_accuracy(
         results = []
         for task in tasks:
             runner = runner_factory(task)
-            runner_ids.append(id(runner))
+            runners.append(runner)
             events.append(f"run:{task.relative_dir}")
             results.append(OfflineTaskResult(task, OfflineRunResult(success=True), "succeeded"))
         return OfflineTaskBatch(tuple(results), ())
@@ -379,20 +379,21 @@ def test_offline_parallel_child_directories_run_before_merge_plot_and_accuracy(
         )
     )
 
-    assert [task.relative_dir for task in captured["tasks"]] == [Path("A"), Path("B")]
-    assert all(task.input_dir != root_csv for task in captured["tasks"])
+    assert [task.relative_dir for task in captured["tasks"]] == [Path(), Path("A"), Path("B")]
+    assert captured["tasks"][0].input_dir == root_csv.parent
     assert captured["workers"] == 4
     assert captured["plot_workers"] == 4
-    assert len(set(runner_ids)) == 2
-    assert events == ["run:A", "run:B", "merge", "plot", "accuracy"]
+    assert len({id(runner) for runner in runners}) == 3
+    assert events == ["run:.", "run:A", "run:B", "merge", "plot", "accuracy"]
     assert captured["merge_cleanup"] is True
     final_reorganized = output_dir / "v1" / "数据整理"
     assert captured["plot_input"] == final_reorganized
     assert captured["accuracy_input"] == final_reorganized
     assert final_reorganized in result.batch.artifacts
     assert result.logs == (
-        output_dir / "v1" / "offline_logs" / "0000_A.log",
-        output_dir / "v1" / "offline_logs" / "0001_B.log",
+        output_dir / "v1" / "offline_logs" / "0000_root.log",
+        output_dir / "v1" / "offline_logs" / "0001_A.log",
+        output_dir / "v1" / "offline_logs" / "0002_B.log",
     )
 
 
@@ -448,24 +449,30 @@ def test_offline_parallel_rejects_invalid_public_workers(workers):
         run_offline(OfflineRequest(workers=workers, do_list=True))
 
 
-def test_offline_rejects_root_csv_when_child_directories_have_no_csv(monkeypatch, tmp_path: Path):
-    from health_tools.api import OfflineRequest, OperationError, run_offline
+def test_offline_runs_root_csv_when_child_directories_have_no_csv(monkeypatch, tmp_path: Path):
+    from health_tools.api import OfflineRequest, run_offline
 
     input_dir, output_dir = _prepare_parallel_offline_api(monkeypatch, tmp_path)
     (input_dir / "root.csv").write_text("x\n1\n", encoding="utf-8")
     (input_dir / "empty").mkdir()
 
-    with pytest.raises(OperationError, match="一级子目录中没有可处理 CSV"):
-        run_offline(
-            OfflineRequest(
-                input_path=input_dir,
-                output_path=output_dir,
-                chip_name="gh3036",
-                ver="v1",
-                no_plot=True,
-                no_accuracy=True,
-            )
+    def capture(tasks, *args, **kwargs):
+        from health_tools.core.offline_parallel import OfflineTaskBatch
+
+        assert [task.relative_dir for task in tasks] == [Path()]
+        return OfflineTaskBatch((), ())
+
+    monkeypatch.setattr("health_tools.core.offline_parallel.run_offline_tasks", capture)
+    run_offline(
+        OfflineRequest(
+            input_path=input_dir,
+            output_path=output_dir,
+            chip_name="gh3036",
+            ver="v1",
+            no_plot=True,
+            no_accuracy=True,
         )
+    )
 
 
 def test_offline_repeated_run_cleans_stale_version_outputs_and_reports_final_paths(
@@ -1410,6 +1417,7 @@ def test_offline_single_version_uses_version_output_dir(monkeypatch, tmp_path: P
     )
     input_dir = tmp_path / "input"
     input_dir.mkdir()
+    (input_dir / "root.csv").write_text("x\n1\n", encoding="utf-8")
     output_dir = tmp_path / "output"
     exe_path = tmp_path / "tools" / "gh3300" / "exclusive" / "v1" / "TEE_Algorithm.exe"
     exe_path.parent.mkdir(parents=True)
@@ -1621,6 +1629,7 @@ def test_offline_default_version_uses_resolved_version_output_dir(monkeypatch, t
     )
     input_dir = tmp_path / "input"
     input_dir.mkdir()
+    (input_dir / "root.csv").write_text("x\n1\n", encoding="utf-8")
     output_dir = tmp_path / "output"
     exe_path = tmp_path / "tools" / "gh3300" / "exclusive" / "default_v1" / "TEE_Algorithm.exe"
     exe_path.parent.mkdir(parents=True)
@@ -1692,6 +1701,7 @@ def test_offline_versions_runs_each_version_and_writes_combined_accuracy(
     )
     input_dir = tmp_path / "input"
     input_dir.mkdir()
+    (input_dir / "root.csv").write_text("x\n1\n", encoding="utf-8")
     output_dir = tmp_path / "output"
     exe_root = tmp_path / "tools" / "gh3300" / "exclusive"
     for version in ["v1", "v2"]:
@@ -1781,6 +1791,7 @@ def test_offline_all_versions_expands_config_versions(monkeypatch, tmp_path: Pat
     )
     input_dir = tmp_path / "input"
     input_dir.mkdir()
+    (input_dir / "root.csv").write_text("x\n1\n", encoding="utf-8")
     output_dir = tmp_path / "output"
     exe_root = tmp_path / "tools" / "gh3300"
 

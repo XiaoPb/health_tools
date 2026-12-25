@@ -100,7 +100,24 @@ def check_rule(source: Path, rule: ConvertRule, chip: ChipRule) -> dict:
     if not segments or sum(map(len, segments)) != len(frame):
         raise ValueError("分段丢失数据")
     outputs = []
-    for segment in segments:
+    row_map = []
+    offset = 0
+    for number, segment in enumerate(segments, 1):
+        frame_col = next((col for col, target in mapping.items() if target == "FRAME_ID"), None)
+        if rule.forward_fill and frame_col:
+            diff = pd.to_numeric(segment[frame_col], errors="raise").diff().iloc[1:]
+            if not diff.eq(1).all():
+                raise ValueError("forward_fill 不能跨帧号断点")
+        row_map.append(
+            dict(
+                segment=number,
+                source_first=offset + 1,
+                target_first=offset + 1,
+                rows=len(segment),
+                expand_repeat=rule.expand_repeat,
+            )
+        )
+        offset += len(segment)
         result = converter._convert_segment(segment)
         if result.empty or result.isna().any().any():
             raise ValueError("试转无数据或分段内存在未填充值")
@@ -114,6 +131,7 @@ def check_rule(source: Path, rule: ConvertRule, chip: ChipRule) -> dict:
         "source": str(source),
         "sha256": file_hash(source),
         "rows": len(converted),
+        "row_mapping": row_map,
         "segments": [len(part) for part in outputs],
         "zero_filled": sorted(set(chip.columns) - targets),
         "sample": json.loads(converted.head(5).to_json(orient="records")),

@@ -44,7 +44,7 @@ ghealth_tool offline --list [--chip <chip>]
 ## 并行调度
 
 根目录 CSV 单独组成一个任务，每个递归包含 CSV 的一级子目录分别组成任务。仅有根目录时
-使用单线程。多任务按稳定顺序入队，最多并发运行 `--workers` 个任务，默认 8。每个任务
+使用单线程。指定 `--workers 1` 时所有任务串行执行。多任务按稳定顺序进入队列，最多并发运行 `--workers` 个任务，默认 8。每个任务
 使用已通过预检的独立副本。输出目录应位于输入目录之外。
 
 为避免外部工具同时清理或覆盖同一个输出目录，每个任务先写入版本目录下的内部隔离层：
@@ -326,3 +326,7 @@ ghealth_tool offline --spo2-charts -i sample_result.csv -o charts --signal-path 
 td 使用 `chl0_tdrvalue` 和外部配置中的二次曲线。第二分支需显式传入
 `--curve-branch b --confirm-branch`。缺少有效系数或未确认第二分支时，保留 td 比值统计，
 误差样本数为零。命中率按有效误差样本计算，以 0～1 表示。
+
+TEE 各版本使用独立的临时输入副本。tee.json 的 argv 记录规划参数，executed_argv
+记录实际调用，inputs、config_sha256、net_sha256 和 exe_sha256 记录来源。
+sta_sections 按相对路径和分节保留原始汇总行，避免将不同版本、不同分箱表混为一项。
