@@ -50,6 +50,8 @@ COMMAND_MAP = {
     "check": ("health_tools.commands.check", "check_cmd"),
     "init-rule": ("health_tools.commands.init_rule", "init_rule_cmd"),
     "metrics": ("health_tools.commands.metrics", "metrics_cmd"),
+    "preflight": ("health_tools.commands.preflight", "preflight_cmd"),
+    "sessionize": ("health_tools.commands.preflight", "sessionize_cmd"),
     "chk": ("health_tools.commands.check", "check_cmd"),
     "analyze": ("health_tools.commands.analyze", "analyze_cmd"),
     "ana": ("health_tools.commands.analyze", "analyze_cmd"),
@@ -70,6 +72,10 @@ COMMAND_HELP = {
     "offline": "离线评估流程",
     "check": "数据质量检查",
     "analyze": "自动数据分析与诊断报告",
+    "metrics": "增强统计与点测复核",
+    "init-rule": "初始化规则",
+    "preflight": "共用前置检查与复现核验",
+    "sessionize": "采集分段",
 }
 
 PRIMARY_COMMANDS = [
@@ -87,6 +93,10 @@ PRIMARY_COMMANDS = [
     "offline",
     "check",
     "analyze",
+    "metrics",
+    "init-rule",
+    "preflight",
+    "sessionize",
 ]
 
 ALIASES: dict = {}

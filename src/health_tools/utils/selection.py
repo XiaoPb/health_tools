@@ -24,7 +24,7 @@ class SelectionStrategy(str, Enum):
 class SelectionGate:
     """选择门限条件"""
 
-    type: str  # "out_by", "stability", "snr"
+    type: str  # "out_by", "error_gt", "stability", "snr"
     threshold: float
     mode: str = "exclude"  # "exclude" or "require"
 
@@ -57,12 +57,23 @@ def apply_selection(
     Returns:
         包含 selected_value 列的 DataFrame
     """
+    if "test_id" in df:
+        keys = [name for name in ("version", "test_id") if name in df]
+        result = df.reset_index(drop=True)
+        result["selected_value"] = float("nan")
+        for _, group in result.groupby(keys, dropna=False, sort=False):
+            selected = apply_selection(
+                group.drop(columns="test_id"), config, value_col, time_col, ref_col
+            )
+            result.loc[group.index, "selected_value"] = selected["selected_value"]
+        result.index = df.index
+        return result
     result = df.copy()
 
     # 应用门限过滤
     mask = pd.Series(True, index=result.index)
     for gate in config.gates:
-        gate_mask = _apply_gate(result, gate, value_col, ref_col)
+        gate_mask = _apply_gate(result, gate, value_col, ref_col, time_col)
         if gate.mode == "exclude":
             mask &= ~gate_mask
         else:
@@ -84,19 +95,22 @@ def apply_selection(
         window = config.parameters.get("window", 10)
         threshold = config.parameters.get("threshold", 1.0)
         stable = _find_stable_segments(filtered, value_col, window, threshold)
-        selected = stable.groupby(level=0)[value_col].median().to_frame()
+        selected = stable.iloc[:1].copy()
+        selected[value_col] = stable[value_col].median()
 
     elif config.strategy == SelectionStrategy.STABLE_MEAN:
         window = config.parameters.get("window", 10)
         threshold = config.parameters.get("threshold", 1.0)
         stable = _find_stable_segments(filtered, value_col, window, threshold)
-        selected = stable.groupby(level=0)[value_col].mean().to_frame()
+        selected = stable.iloc[:1].copy()
+        selected[value_col] = stable[value_col].mean()
 
     elif config.strategy == SelectionStrategy.SEGMENT_MEDIAN:
         start = config.parameters.get("start_seconds", 0.0)
         end = config.parameters.get("end_seconds", float("inf"))
         segment = filtered[(filtered[time_col] >= start) & (filtered[time_col] <= end)]
-        selected = segment.groupby(level=0)[value_col].median().to_frame()
+        selected = segment.iloc[:1].copy()
+        selected[value_col] = segment[value_col].median()
 
     else:
         raise ValueError(f"Unknown strategy: {config.strategy}")
@@ -106,12 +120,19 @@ def apply_selection(
 
 
 def _apply_gate(
-    df: pd.DataFrame, gate: SelectionGate, value_col: str, ref_col: Optional[str]
+    df: pd.DataFrame,
+    gate: SelectionGate,
+    value_col: str,
+    ref_col: Optional[str],
+    time_col: str = "time",
 ) -> pd.Series:
     """应用门限条件"""
     if gate.type == "out_by":
+        valid = df[value_col].gt(0) & df[value_col].lt(float("inf"))
+        return pd.Series(not (valid & df[time_col].le(gate.threshold)).any(), index=df.index)
+    if gate.type == "error_gt":
         if ref_col is None:
-            raise ValueError("out_by gate requires ref_col")
+            raise ValueError("error_gt 需要参考列")
         error = abs(df[value_col] - df[ref_col])
         return error > gate.threshold
 
