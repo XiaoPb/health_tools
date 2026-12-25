@@ -128,6 +128,9 @@ def summarize(group: pd.DataFrame, profiles: list[str], low: tuple[float, ...]) 
         for profile in profiles:
             summary.update(compute_profile(pairs, profile))
         summary["within_10"] = (pairs.value - pairs.ref).abs().le(10).mean()
+        summary["within_2"] = (pairs.value - pairs.ref).abs().le(2).mean()
+        summary["within_5"] = (pairs.value - pairs.ref).abs().le(5).mean()
+        summary["bias"] = (pairs.value - pairs.ref).mean()
     else:
         for profile in profiles:
             summary.update(dict.fromkeys(get_registry().get_profile(profile)))

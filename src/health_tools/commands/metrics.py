@@ -8,6 +8,7 @@ import pandas as pd
 from health_tools.core.metrics.point import PointPolicy, select_points, summarize
 from health_tools.core.metrics.registry import get_registry
 from health_tools.core.metrics.review import plot_pairs, read_vshb, review
+from health_tools.core.metrics.spo2 import apply_union_denominators, discover_results, read_result
 
 
 def load_table(path: Path, source: str, group: str, snr: float | None) -> pd.DataFrame:
@@ -30,7 +31,7 @@ def load_table(path: Path, source: str, group: str, snr: float | None) -> pd.Dat
     for column in ("value", "ref", "time", "snr"):
         if column in data:
             data[column] = pd.to_numeric(data[column], errors="coerce")
-    if data[["test_id", "row_id"]].eq("").any().any() or data.time.isna().any():
+    if data.test_id.eq("").any() or data.row_id.eq("").any() or data.time.isna().any():
         raise ValueError("测试标识、行号或时间无效")
     return data
 
@@ -58,8 +59,8 @@ def compare_versions(frame: pd.DataFrame) -> pd.DataFrame:
     counts["mean"] = (
         frame.selected_value.where(frame.output).groupby([frame.test_id, frame.version]).mean()
     )
-    comparison = counts.unstack("version")
-    comparison.columns = [f"{version}_{name}" for name, version in comparison.columns]
+    comparison = pd.DataFrame(counts.unstack("version"))
+    comparison.columns = [f"{key[1]}_{key[0]}" for key in comparison.columns]
     return comparison.reset_index()
 
 
@@ -77,7 +78,7 @@ def compare_versions(frame: pd.DataFrame) -> pd.DataFrame:
     type=click.Choice(
         ["first", "last", "first_out", "first_after", "all", "mean", "median", "steady"]
     ),
-    default="all",
+    help="默认全行，血氧结果目录默认末行",
 )
 @click.option("--after", type=float, default=0, help="首个有效出值起始秒")
 @click.option("--steady", type=click.IntRange(min=1), default=3, help="连续有效点数")
@@ -85,9 +86,8 @@ def compare_versions(frame: pd.DataFrame) -> pd.DataFrame:
 @click.option(
     "--maximum", type=click.FloatRange(min=0, min_open=True), default=100, help="有效值上限"
 )
-@click.option(
-    "--ref-policy", type=click.Choice(["row", "auto", "file_first", "file_last"]), default="row"
-)
+@click.option("--ref-policy", type=click.Choice(["row", "auto", "file_first", "file_last"]))
+@click.option("--spo2-results", is_flag=True, help="读取多版本 *_result.csv")
 @click.option("--vshb", is_flag=True, help="按 VSHB 格式复核")
 @click.option(
     "--hand-threshold", type=click.FloatRange(0, 100), default=70, help="手级在线±10达标率下限（%）"
@@ -108,6 +108,7 @@ def metrics_cmd(
     out_by,
     maximum,
     ref_policy,
+    spo2_results,
     vshb,
     hand_threshold,
     hand_min,
@@ -115,6 +116,10 @@ def metrics_cmd(
     comp_dir,
 ):
     """增强统计分析。"""
+    if spo2_results and (vshb or filter_snr is not None):
+        raise click.ClickException("血氧结果目录不能同时使用 VSHB 或 SNR 过滤")
+    select = select or ("last" if spo2_results else "all")
+    ref_policy = ref_policy or ("auto" if spo2_results else "row")
     profiles = [name.strip() for name in profiles.split(",")]
     for name in profiles:
         if name not in get_registry().list_profiles():
@@ -133,9 +138,15 @@ def metrics_cmd(
         raise click.ClickException("Comp 导出需要 --vshb")
     if plot and (plot.resolve() == out.resolve() or plot.suffix.lower() not in {".png", ".pdf"}):
         raise click.ClickException("图需为独立 PNG 或 PDF")
-    paths = (
-        [root] if root.is_file() else sorted(root.rglob("*.csv" if vshb else "merged_results.csv"))
-    )
+    versions = discover_results(root) if spo2_results else {}
+    if spo2_results:
+        paths = list(versions)
+    elif root.is_file():
+        paths = [root]
+    elif vshb:
+        paths = sorted([*root.rglob("*.vshb"), *root.rglob("*.csv")])
+    else:
+        paths = sorted(root.rglob("merged_results.csv"))
     base = root.parent if root.is_file() else root
     if comp_dir:
         if comp_dir.resolve() == base.resolve():
@@ -161,6 +172,10 @@ def metrics_cmd(
             seen.add(path.resolve())
             if vshb:
                 table = read_vshb(path, base, comp_dir / source if comp_dir else None)
+            elif spo2_results:
+                table = read_result(path, versions[path])
+                if group_by not in table:
+                    raise ValueError(f"缺分组列 {group_by}")
             else:
                 table = load_table(path, source, group_by, filter_snr)
             info["rows"] = len(table)
@@ -211,6 +226,9 @@ def metrics_cmd(
         details.loc[details.filtered, ["output", "paired"]] = False
         details["missing"] = ~details.groupby(["version", "test_id"]).output.transform("any")
         summary = aggregate(details, group_by, profiles, (95, 90, 85))
+        if spo2_results:
+            apply_union_denominators(original, details)
+            apply_union_denominators(summary, details)
     if plot and details.paired.any():
         plot.parent.mkdir(parents=True, exist_ok=True)
         plot_pairs(details, plot)

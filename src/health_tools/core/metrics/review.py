@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pandas as pd
 
+from health_tools.core.vshb import VSHB_POSITIONAL_COMP_COLUMN, read_vshb_result
+
 from .point import PointPolicy, select_points, summarize
 
 
@@ -17,8 +19,10 @@ def read_vshb(path: Path, root: Path, export: Path | None = None) -> pd.DataFram
     try:
         float(rows[0][0])
     except ValueError:
+        positional = False
         header = rows.pop(0)
     else:
+        positional = True
         if len(rows[0]) != 33:
             raise ValueError("无表头 VSHB 需要 33 列")
         header = [f"column_{i}" for i in range(33)]
@@ -56,7 +60,7 @@ def read_vshb(path: Path, root: Path, export: Path | None = None) -> pd.DataFram
             "value": find("algo", "offline", "hr_off", required=True),
             "ref": find("polar", "ref", "gold"),
             "online": find("fw", "online", "hr_on"),
-            "comp": find("hw", "huawei", "comp"),
+            "comp": find("hw", "huawei", "comp", "cmp_hr"),
             "scene": parts[0] if parts else "单例",
             "person": re.sub("（.*?）", "", people[-1]) if people else "",
             "hand": hand,
@@ -65,14 +69,24 @@ def read_vshb(path: Path, root: Path, export: Path | None = None) -> pd.DataFram
         }
     )
     frame["row_id"] = range(1, len(frame) + 1)
+    if positional:
+        native = read_vshb_result(path, positional_online_col=30)
+        if len(native) != len(frame):
+            raise ValueError("VSHB 原生读取行数不一致")
+        frame["value"] = native.offline
+        frame["ref"] = native.ref
+        frame["online"] = native.online
     if export is not None:
         if path.resolve() == export.resolve():
             raise ValueError("禁止覆盖原始 VSHB")
-        if "comp" not in names:
+        if positional:
+            valid = frame.comp.gt(0) & frame.comp.le(300)
+            data[header[VSHB_POSITIONAL_COMP_COLUMN]] = frame.comp.where(valid)
+        elif not any(name in names for name in ("comp", "comp_hr", "cmp_hr")):
             data["Comp"] = frame.comp
         export.parent.mkdir(parents=True, exist_ok=True)
         with export.open("x", encoding="utf-8-sig", newline="") as destination:
-            data.to_csv(destination, index=False)
+            data.to_csv(destination, index=False, header=not positional, na_rep="nan")
     return frame
 
 
@@ -107,6 +121,8 @@ def review(frame: pd.DataFrame, profiles: list[str], threshold: float, minimum: 
                     errors = (group.value - group.ref).abs()[group.paired]
                     stats["within_15"] = errors.le(15).mean()
                     stats["ge_30"] = errors.ge(30).mean()
+                    refs = group.ref[group.valid_ref]
+                    stats["frozen_rate"] = refs.eq(refs.shift()).mean()
                     rows.append(
                         dict(zip(dimensions, identity), stage=stage, channel=channel, **stats)
                     )

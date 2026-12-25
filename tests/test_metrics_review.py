@@ -4,6 +4,7 @@ from click.testing import CliRunner
 
 from health_tools.cli import main
 from health_tools.core.metrics.point import PointPolicy, select_points
+from health_tools.core.vshb import read_vshb_result
 
 
 @pytest.mark.parametrize(
@@ -89,3 +90,35 @@ def test_review(tmp_path):
     details = pd.read_excel(output, sheet_name="明细")
     assert details.excluded.sum() == 3
     assert details[details.channel == "comp"].paired.sum() == 1
+    restored = read_vshb_result(tmp_path / "copy" / old.name, positional_online_col=30)
+    assert restored.comp.tolist() == [120]
+    assert restored.online.tolist() == [110]
+
+
+def test_spo2_versions(tmp_path):
+    for version, values in {"v1": [94, 0, 95, 84], "v2": [90, 100, 85]}.items():
+        for i, value in enumerate(values):
+            path = (
+                tmp_path / version / "tag" / "gh3036_data" / "A" / f"{i:04d}_person_{i}_result.csv"
+            )
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"time,fus_spo2,refSpO2,fwSpO2\n0,0,95,950000\n1,{value},,960000\n")
+    output = tmp_path / "summary.xlsx"
+    result = CliRunner().invoke(
+        main,
+        ["metrics", "--root", str(tmp_path), "--out", str(output), "--spo2-results"],
+        catch_exceptions=False,
+    )
+    assert result.exit_code == 0, result.output
+    summary = pd.read_excel(output, sheet_name="概览")
+    versions = summary[summary.dimension == "version"].set_index("version")
+    assert versions.total_tests.tolist() == [4, 4]
+    assert versions.missing_files.tolist() == [0, 1]
+    assert versions.output_rate.tolist() == [0.75, 0.75]
+    assert versions.sample_count.tolist() == [3, 3]
+    assert versions.lt95_of_out.tolist() == pytest.approx([2 / 3, 2 / 3])
+    assert versions.mae.tolist() == pytest.approx([4, 20 / 3])
+    assert versions.within_2.tolist() == pytest.approx([2 / 3, 0])
+    assert versions.bias.tolist() == pytest.approx([-4, -10 / 3])
+    detail = pd.read_excel(output, sheet_name="明细")
+    assert detail.loc[detail.selected, "fw_scaled"].tolist() == [96] * 7
