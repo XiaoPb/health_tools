@@ -530,6 +530,11 @@ def analyze_raw_file(
     activity = infer_activity(path, activity_override, activity_facts)
     features: Dict[str, Any] = {
         "data_complete": data_complete,
+        "ref_column": ref_name,
+        "pred_column": pred_name,
+        "missing_columns": [
+            name for name in (ref_name, pred_name) if name and name not in frame.columns
+        ],
         "missing_ratio": missing_ratio,
         "signal_saturated": signal_saturated,
         "signal_flat": signal_flat,

@@ -112,6 +112,12 @@ def analyze_cmd(
         console.print(f"快速模式清单: {manifest}")
         return
 
+    if analysis_type in {"hr", "spo2"} and (ref_column or pred_column):
+        console.print(
+            f"命令行指定的列优先于分析规则。参考列 {ref_column or '沿用规则'}，"
+            f"算法列 {pred_column or '沿用规则'}",
+            markup=False,
+        )
     with CliExecution(console) as context:
         result = invoke_api(
             lambda: run_analyze(

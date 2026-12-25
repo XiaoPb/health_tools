@@ -1558,6 +1558,95 @@ def test_evaluate_results_skip_ambiguous_basename_fallback(tmp_path: Path):
     assert "evaluate_mae" not in records[1].metrics
 
 
+@pytest.mark.parametrize(
+    "chip, group", [("gh3036", None), ("gh3036", 5), ("gh3220", None), ("gh3220", 0)]
+)
+def test_spo2_analysis_columns_and_reports(tmp_path: Path, chip, group):
+    from pptx import Presentation
+
+    rule = RuleLoader.load_chip_rule(chip)
+    source = tmp_path / "sample.csv"
+    frame = np.arange(750)
+    data = pd.DataFrame(0, index=frame, columns=rule.columns)
+    data["TimeStamp"] = frame * 40
+    data["FRAME_ID"] = frame
+    data["ACCZ"] = 1000
+    data["ACCX"] = frame % 3
+    data["ACCY"] = frame % 2
+    data["Ipd0"] = data["Rawdata0"] = 100000 + frame % 29
+    data["REF_RESULT5"] = 92 + (frame // 25) % 2
+    data["ALGO_RESULT5"] = data["REF_RESULT5"] + 4
+    if chip == "gh3220":
+        data["REF_RESULT0"] = 95 + (frame // 25) % 2
+        data["ALGO_RESULT0"] = data["REF_RESULT0"] + 1
+    with source.open("w", encoding="utf-8", newline="") as stream:
+        stream.write(rule.csv["info"] + "\n")
+        data[rule.columns].to_csv(stream, index=False)
+    original = source.read_bytes()
+    out = tmp_path / "out"
+    run_analyze(
+        AnalyzeRequest(
+            source,
+            out,
+            analysis_type="spo2",
+            chip_name=chip,
+            scene="static",
+            sample_rate=25,
+            allow_offline=False,
+            ref_column=None if group is None else f"REF_RESULT{group}",
+            pred_column=None if group is None else f"ALGO_RESULT{group}",
+        )
+    )
+    assert source.read_bytes() == original
+    result = json.loads((out / "analysis_summary.json").read_text(encoding="utf-8"))[0]
+    metrics = result["metrics"]
+    assert metrics["samples"] == metrics["evaluate_samples"] == 750
+    assert metrics["mae"] == metrics["evaluate_mae"] == (1 if group == 0 else 4)
+    ppt = Presentation(out / "analysis_report.pptx")
+    texts = []
+    for slide in ppt.slides:
+        for shape in slide.shapes:
+            if shape.has_table:
+                texts.extend(cell.text for cell in shape.table.iter_cells())
+            elif shape.has_text_frame:
+                texts.append(shape.text)
+    for report in ("\n".join(texts), (out / "analysis_report.md").read_text(encoding="utf-8")):
+        assert "百分点" in report and "bpm" not in report and "Polar" not in report
+        assert f"REF_RESULT{5 if group is None else group}" in report
+    assert "血氧金标" not in result["features"]["check_failures"]
+    assert "未发现 check 异常" not in "\n".join(texts)
+    if chip == "gh3036":
+        assert "检查失败：数据居中" in "\n".join(texts)
+
+
+@pytest.mark.parametrize("reference", ["REF", "MISSING"])
+def test_spo2_custom_or_missing_column(tmp_path: Path, reference):
+    source = tmp_path / "data.csv"
+    _write_csv(source, error=4)
+    out = tmp_path / "out"
+    run_analyze(
+        AnalyzeRequest(
+            source,
+            out,
+            analysis_type="spo2",
+            ref_column=reference,
+            pred_column="PRED",
+            report="markdown",
+            allow_offline=False,
+        )
+    )
+    result = json.loads((out / "analysis_summary.json").read_text(encoding="utf-8"))[0]
+    report = (out / "analysis_report.md").read_text(encoding="utf-8")
+    metrics = result["metrics"]
+    if reference == "REF":
+        assert metrics["samples"] == metrics["evaluate_samples"] == 100
+        assert "未检查或缺少检查结果" in report
+    else:
+        assert metrics["samples"] == 0
+        assert not metrics.get("evaluate_samples")
+        assert "缺少配对列：MISSING" in report
+
+
 def test_spo2_raw_evidence_uses_plot_ac(monkeypatch, tmp_path: Path):
     source = tmp_path / "sample.csv"
     source.write_text("value\n1\n", encoding="utf-8")

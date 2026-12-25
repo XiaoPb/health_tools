@@ -659,6 +659,7 @@ def _apply_check_results(records: List[AnalysisRecord], report_path: Optional[Pa
             status = str(values.get(column, "")).upper()
             if status == "FAIL":
                 failures.append(column.removesuffix("(结果)"))
+        record.features["check_status"] = str(values.get("总异常(结果)", "")).upper()
         record.features["check_failures"] = failures
         details: Dict[str, str] = {}
         for name in failures:
@@ -979,6 +980,10 @@ def run_check_stage(
             # 分析流程默认校验 40 ms 时间戳间隔；显式列名仍优先。
             timestamp_column=request.timestamp_column or "TimeStamp",
             timestamp_base_ms=40.0,
+            ref_hr_column=request.ref_column if request.analysis_type == "hr" else None,
+            ref_spo2_column=request.ref_column if request.analysis_type == "spo2" else None,
+            accuracy_online_column=request.pred_column,
+            ref_sample_rate=request.sample_rate or 25.0,
             output_path=output / "check" / "check_report.csv",
             workers=request.workers,
         ),
@@ -1635,6 +1640,12 @@ def run_analyze(
     rule = _load_rule(RuleLoader.load_analysis_rule, rule_name, "分析")
     if request.analysis_type != "other" and rule.type != request.analysis_type:
         raise RequestValidationError("分析规则 type 与 --type 不一致")
+    if request.analysis_type in {"hr", "spo2"}:
+        request = replace(
+            request,
+            ref_column=request.ref_column or rule.columns.get("reference"),
+            pred_column=request.pred_column or rule.columns.get("prediction"),
+        )
     output.mkdir(parents=True, exist_ok=True)
     stages = output / "stages"
     figures = output / "figures"
@@ -1655,6 +1666,10 @@ def run_analyze(
         current_input_artifacts = [offline_source]
     else:
         current_input_artifacts = source_psd_files
+    # 规则中的默认列变化时，旧检查和下游诊断不能复用。
+    check_fingerprint = _stage_fingerprint(
+        "check", {**request_key, "effective_columns": (request.ref_column, request.pred_column)}
+    )
     upstream_stages = ("discover", "check", "classify", "raw", "evaluate", "offline", "plot")
     for stage in upstream_stages:
         stage_state = state.state.stages[stage]
@@ -1667,7 +1682,9 @@ def run_analyze(
         if not state.can_reuse(
             stage,
             request_key,
-            fingerprint=_stage_fingerprint(stage, request_key),
+            fingerprint=(
+                check_fingerprint if stage == "check" else _stage_fingerprint(stage, request_key)
+            ),
             artifacts=current_artifacts,
         ):
             state.invalidate_from(stage)
@@ -1717,7 +1734,6 @@ def run_analyze(
         state.complete("discover", raw_files, fingerprint=discover_fingerprint)
         chip = request.chip_name or detect_chip(raw_files[0])
         check_path: Optional[Path] = request.check_report_path
-        check_fingerprint = _stage_fingerprint("check", request_key)
         state.start("check", check_fingerprint)
         if check_path is None and chip:
             try:

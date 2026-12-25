@@ -44,16 +44,44 @@ def _accuracy_keys(thresholds: Optional[Sequence[float]]) -> List[str]:
     ]
 
 
+def _error_unit(records: Sequence[AnalysisRecord]) -> str:
+    return "百分点" if records and records[0].analysis_type == "spo2" else "bpm"
+
+
+def _column_description(records: Sequence[AnalysisRecord]) -> str:
+    if not records:
+        return ""
+    features = records[0].features
+    ref, pred = features.get("ref_column"), features.get("pred_column")
+    return f"参考列 {ref}，算法列 {pred}" if ref and pred else ""
+
+
+def _check_summary(record: AnalysisRecord) -> str:
+    missing = record.features.get("missing_columns")
+    if missing:
+        return "缺少配对列：" + "、".join(missing)
+    failures = record.features.get("check_failures", [])
+    if failures:
+        return "检查失败：" + "、".join(failures)
+    status = record.features.get("check_status")
+    if status == "PASS":
+        return "检查通过"
+    if status == "FAIL":
+        return "检查失败"
+    return "未检查或缺少检查结果"
+
+
 def _accuracy_rows(
     records: List[AnalysisRecord], accuracy_thresholds: Optional[Sequence[float]] = None
 ) -> List[Dict[str, Any]]:
     groups: Dict[str, List[AnalysisRecord]] = {"整体": records}
     for record in records:
         groups.setdefault(record.scene, []).append(record)
+    reference = "血氧参考" if records and records[0].analysis_type == "spo2" else "Polar"
     labels = {
-        "online": "Online vs Polar",
-        "offline": "Offline vs Polar",
-        "comp": "Comp vs Polar",
+        "online": f"Online vs {reference}",
+        "offline": f"Offline vs {reference}",
+        "comp": f"Comp vs {reference}",
         "online_vs_offline": "Online vs Offline",
     }
     accuracy_keys = _accuracy_keys(accuracy_thresholds)
@@ -211,6 +239,8 @@ def _populate_abnormal(
                 cell.fill.fore_color.rgb = RGBColor(13, 110, 253)
             elif row_index % 2 == 0:
                 cell.fill.fore_color.rgb = RGBColor(238, 246, 255)
+            else:
+                cell.fill.fore_color.rgb = RGBColor(255, 255, 255)
             for paragraph in cell.text_frame.paragraphs:
                 paragraph.alignment = PP_ALIGN.CENTER
                 for run in paragraph.runs:
@@ -219,6 +249,8 @@ def _populate_abnormal(
                     if row_index == 0:
                         run.font.bold = True
                         run.font.color.rgb = RGBColor(255, 255, 255)
+                    else:
+                        run.font.color.rgb = RGBColor(24, 42, 66)
     _remove_secondary_picture(slide)
 
 
@@ -347,6 +379,8 @@ def write_markdown(
     accuracy_keys = _accuracy_keys(thresholds)
     output.parent.mkdir(parents=True, exist_ok=True)
     lines = ["# PPG 数据分析报告", "", f"文件数：{len(records)}", ""]
+    if _column_description(records):
+        lines.extend([_column_description(records), ""])
     counts: Dict[str, int] = {}
     for record in records:
         counts[record.conclusion] = counts.get(record.conclusion, 0) + 1
@@ -362,7 +396,10 @@ def write_markdown(
             + "对应阈值的有效样本占比如下。",
             "",
             "| 对比对象 | 场景 | 文件数 | 样本数 | MAE | 最大误差 | "
-            + " | ".join(f"±{format_accuracy_threshold(value)} bpm" for value in thresholds)
+            + " | ".join(
+                f"±{format_accuracy_threshold(value)} {_error_unit(records)}"
+                for value in thresholds
+            )
             + " |",
             "|---|---|---:|---:|---:|---:|" + "---:|" * len(thresholds),
         ]
@@ -408,6 +445,7 @@ def write_markdown(
                 f"- 场景：{record.scene_label or record.scene}",
                 f"- 结论：{record.conclusion}",
                 f"- 置信度：{record.confidence:.0%}",
+                f"- 数据检查：{_check_summary(record)}",
             ]
         )
         if record.cause:
@@ -639,7 +677,7 @@ def _populate_content(
             body_text = f"{body_text}\n复审警告：{_compact_warnings(warnings)}"
         _set_compact_body_text(body, body_text)
     if check_shape:
-        _set_text(check_shape, check_text or "未发现 check 异常")
+        _set_text(check_shape, check_text)
     if content:
         if figure:
             _add_picture(slide, content, figure)
@@ -928,6 +966,7 @@ def _populate_accuracy(
     accuracy_inclusive: bool = False,
     page_number: int = 1,
     page_count: int = 1,
+    unit: str = "bpm",
 ) -> None:
     from pptx.dml.color import RGBColor
     from pptx.enum.shapes import PP_PLACEHOLDER
@@ -950,7 +989,7 @@ def _populate_accuracy(
     threshold_labels = " / ".join(f"±{format_accuracy_threshold(value)}" for value in thresholds)
     if body:
         relation = "不超过" if accuracy_inclusive else "小于"
-        _set_text(body, f"{threshold_labels} bpm 为绝对误差{relation}对应阈值的有效样本占比。")
+        _set_text(body, f"{threshold_labels} {unit} 为绝对误差{relation}对应阈值的有效样本占比。")
     if subtitle:
         _set_text(subtitle, "")
     if not content:
@@ -982,7 +1021,7 @@ def _populate_accuracy(
         "样本数",
         "MAE",
         "最大误差",
-        *(f"±{format_accuracy_threshold(value)} bpm" for value in thresholds),
+        *(f"±{format_accuracy_threshold(value)} {unit}" for value in thresholds),
     ]
     for column, header in enumerate(headers):
         cell = table.cell(0, column)
@@ -1071,7 +1110,8 @@ def _populate_result_summary(
         labels = " / ".join(f"±{format_accuracy_threshold(value)}" for value in thresholds)
         _set_compact_body_text(
             body,
-            f"共 {len(records)} 个文件；阈值 {labels} bpm。" "达标表示各阈值覆盖率均为 100%。",
+            f"共 {len(records)} 个文件；阈值 {labels} {_error_unit(records)}。"
+            "达标表示各阈值覆盖率均为 100%。",
         )
     if not content:
         _remove_secondary_picture(slide)
@@ -1153,7 +1193,9 @@ def _populate_result_summary(
     if labels:
         _add_textbox(
             slide,
-            [f"阈值 {labels} bpm；达标 = 各阈值覆盖率均为 100%。"],
+            [
+                f"阈值 {labels} {_error_unit(records)}；准确度达标指各阈值覆盖率均为 100%，数据质量单独判定。"
+            ],
             left=Inches(0.7),
             top=Inches(6.45),
             width=Inches(11.9),
@@ -1211,7 +1253,7 @@ def _add_textbox(
         run.font.color.rgb = RGBColor(0x33, 0x33, 0x33)
 
 
-def _populate_method(slide, thresholds: Sequence[float]) -> None:
+def _populate_method(slide, thresholds: Sequence[float], records: Sequence[AnalysisRecord]) -> None:
     """填充分析流程与口径说明页。"""
     from pptx.enum.shapes import PP_PLACEHOLDER
     from pptx.util import Inches
@@ -1224,8 +1266,8 @@ def _populate_method(slide, thresholds: Sequence[float]) -> None:
     labels = " / ".join(f"±{format_accuracy_threshold(value)}" for value in thresholds)
     lines = [
         "1. check：范围、帧、时间戳、ACC、居中和 Ipd 转换；只有 FAIL 进入异常归类。",
-        "2. evaluate：逐文件 MAE、RMSE、标准差、相关性和有效样本数。",
-        f"3. 准确度阈值：{labels} bpm；按 strict/inclusive 配置计入。",
+        f"2. evaluate：按有效配对数统计误差。{_column_description(records)}",
+        f"3. 准确度阈值：{labels} {_error_unit(records)}；按 strict/inclusive 配置计入。",
         "4. 原始信号：缺失、平线、饱和、基线漂移、通道一致性和运动幅度。",
         "5. PSD 证据：证据不足或 --focus 时优先离线升级并引用时频图。",
         "6. 结论优先级：参考数据 > 原始数据 > 算法机制 > 性能极限 > 未发现异常/证据不足。",
@@ -1309,7 +1351,7 @@ def write_ppt(
                         check_lines.append(
                             f"{channel} 异常占比 {float(metrics['abnormal_ratio']):.1f}%"
                         )
-            body = "\n".join(record.notes) or "未发现 check 异常"
+            body = "\n".join(record.notes) or _check_summary(record)
             _populate_content(
                 slide,
                 (
@@ -1346,7 +1388,7 @@ def write_ppt(
             page_count=len(summary_pages),
         )
     method_slide = _add_slide_before_ending(prs, prs.slide_layouts[5])
-    _populate_method(method_slide, thresholds)
+    _populate_method(method_slide, thresholds, source_records)
     threshold_pages = [thresholds[index : index + 3] for index in range(0, len(thresholds), 3)]
     accuracy_slide = _add_slide_before_ending(prs, prs.slide_layouts[5])
     accuracy_content = _placeholder(accuracy_slide, PP_PLACEHOLDER.OBJECT)
@@ -1373,6 +1415,7 @@ def write_ppt(
             accuracy_inclusive,
             page_index + 1,
             len(pages),
+            unit=_error_unit(source_records),
         )
     abnormal_rows = _abnormal_rows(source_records)
     abnormal_slide = _add_slide_before_ending(prs, prs.slide_layouts[5])
@@ -1423,7 +1466,7 @@ def write_ppt(
         if actions:
             body_lines.append(f"建议：{'；'.join(actions)}")
         check_metrics = record.features.get("check_channel_metrics", {})
-        check_lines = []
+        check_lines = [_check_summary(record)]
         if isinstance(check_metrics, dict):
             for channel, metrics in check_metrics.items():
                 if not isinstance(metrics, dict):
@@ -1450,7 +1493,7 @@ def write_ppt(
     _populate_content(
         conclusion_slide,
         "综合结论",
-        summary_text + "\n\n" + cause_summary + "\n\n算法原因仅说明可能机制，不包含算法优化方向。",
+        summary_text + "\n\n" + cause_summary,
     )
     output.parent.mkdir(parents=True, exist_ok=True)
     prs.save(str(output))

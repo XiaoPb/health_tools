@@ -16,8 +16,8 @@ ghealth_tool analyze -i <输入CSV或结果目录> -o <输出目录> [options]
 | `--scene` | `auto`、`static`、`dynamic`，默认 `auto` |
 | `--activity` | `auto`、`rest`、`walk`、`run`、`cycle`、`strength`、`interval`、`recovery`、`other`；显式值优先于路径和运动特征 |
 | `--sample-rate` | 覆盖采样率 Hz；`hrv` 的采样率在规则来源中声明 |
-| `--ref-column` | 覆盖参考值列 |
-| `--pred-column` | 覆盖算法结果列 |
+| `--ref-column` | 覆盖分析规则的参考列。内置 HR 使用 `REF_RESULT0`，SpO2 使用 `REF_RESULT5` |
+| `--pred-column` | 覆盖分析规则的算法列。内置 HR 使用 `ALGO_RESULT0`，SpO2 使用 `ALGO_RESULT5` |
 | `--timestamp-column` | 指定时间戳列 |
 | `--focus` | 强制深度分析的带目录 glob，可重复；零匹配直接失败 |
 | `--classify-rule` | 分类 YAML 规则；`categories` 中可用正则、标签和优先级 |
