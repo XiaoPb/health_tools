@@ -43,6 +43,17 @@ def map_reference(source, reference, identity, spec, segments):
     candidates = []
     values = list(reference[spec["column"]])
     predictions = list(source[identity["prediction"]])
+    freeze = decimal_value(spec.get("freeze_ms")) if "freeze_ms" in spec else None
+    frozen = set()
+    if "freeze_ms" in spec:
+        if not freeze or freeze <= 0:
+            raise ValueError("冻结时长需大于零")
+        start = 0
+        for end in range(1, len(values) + 1):
+            if end == len(values) or decimal_value(values[start]) != decimal_value(values[end]):
+                if stamps[end - 1] - stamps[start] >= freeze:
+                    frozen.update(range(start, end))
+                start = end
     reference_invalid = {decimal_value(v) for v in spec.get("invalid_codes", [0])}
     prediction_invalid = {decimal_value(v) for v in identity.get("invalid_codes", [0])}
     for segment in segments:
@@ -76,6 +87,8 @@ def map_reference(source, reference, identity, spec, segments):
             status = "ambiguous"
         elif ref is None or ref in reference_invalid:
             status = "invalid_reference"
+        elif j in frozen:
+            status = "frozen_reference"
         elif pred is None or pred in prediction_invalid:
             status = "invalid_prediction"
         else:

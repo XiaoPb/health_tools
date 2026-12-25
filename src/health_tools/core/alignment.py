@@ -16,6 +16,21 @@ def decimal_value(raw):
     return value
 
 
+def comparison_parameters(metric, *, delay=0, delay_source=None, unit=None, tolerance=None):
+    known = UNITS.get(metric.lower())
+    if known and unit and unit != known:
+        raise ValueError("指标单位不符")
+    limit = decimal_value(tolerance if tolerance is not None else 1)
+    if not known and (not unit or tolerance is None):
+        raise ValueError("未知指标须指定单位和容差")
+    if limit is None or limit < 0 or (known and limit != 1):
+        raise ValueError("复现容差无效")
+    shift = decimal_value(delay)
+    if shift is None or (shift and not delay_source):
+        raise ValueError("固定延迟缺少依据")
+    return known or unit, limit, shift
+
+
 def compare_outputs(
     test_id,
     metric,
@@ -30,17 +45,9 @@ def compare_outputs(
     tolerance=None,
 ):
     """每条观测为 (协议键, 值, 原始行号)。固定延迟以协议键的单位表示。"""
-    known = UNITS.get(metric.lower())
-    if known and unit and unit != known:
-        raise ValueError("指标单位不符")
-    limit = decimal_value(tolerance if tolerance is not None else 1)
-    if not known and (not unit or tolerance is None):
-        raise ValueError("未知指标须指定单位和容差")
-    if limit is None or limit < 0 or (known and limit != 1):
-        raise ValueError("复现容差无效")
-    shift = decimal_value(delay)
-    if shift is None or (shift and not delay_source):
-        raise ValueError("固定延迟缺少依据")
+    label, limit, shift = comparison_parameters(
+        metric, delay=delay, delay_source=delay_source, unit=unit, tolerance=tolerance
+    )
     keys = [decimal_value(k) for k in expected]
     if None in keys or len(keys) != len(set(keys)):
         raise ValueError("预期键无效或重复")
@@ -90,7 +97,7 @@ def compare_outputs(
             detail = dict(
                 test_id=test_id,
                 metric=metric,
-                unit=known or unit,
+                unit=label,
                 key=str(key),
                 expected=int(key in wanted),
                 delta=str(delta) if delta is not None else "",

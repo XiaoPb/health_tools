@@ -29,3 +29,31 @@ Python 入口为 `health_tools.api.run_preflight(contract, output, executor=None
 其他输入只有在显式确认、原始文件哈希一致且来源列可核实时才执行内存试转，输出行映射和目标摘要。
 REF 映射需完整核实同表参考。跨文件对齐须先用 [convert 工作流](cmd_convert.md) 单独检查。
 缺少证据时只暂停依赖该映射的分支。试转本身不授予复现资格。
+
+## 完整性和分段证据
+
+使用 actual.channels 指定列到 green、red、ir 或 ppg 的映射。signal.full_scale 和
+signal.offset 以原始码为单位，signal.acc 指定三轴列，signal.sampling 指定与分析规则相同的
+单位、同步和校准项。未提供校准时不判定静止。session_tolerance 指定相邻采样间隔
+与协议值允许的偏差，单位与时间列相同，默认 0。reference.freeze_ms 为可选的参考冻结判据，
+未设置时仅统计重复值。完整性区分 complete、incomplete_continuous、discontinuous 和
+unverified。segment_diagnosis.csv 保留窗口、通道、滤波和削顶区间。缺少参考仍可生成这些证据。
+
+### 核对映射
+
+在单项测试中加入以下字段。keys 必须唯一且两表原顺序相同。expected 来自通道定义，
+actual 来自运行时规则。只有目标值和实际读取列吻合且与预期列不同时，才标为 confirmed_wrong_column。
+缺少来源、身份不符或无法对齐时暂停该项。mapping_check.csv 记录首个差异、持续行数及对照值。
+行号从 0 开始，结束位置不包含在内。
+
+```json
+{"mapping_check":{"file":"converted.csv","test_id":"A","source":"运行日志与规则核对",
+"keys":["FRAME_ID"],"columns":[{"expected":"ir","actual":"other","target":"Ipd1","scale":1}]}}
+```
+
+### 将 HRV 事件与原波关联
+
+将 wave_events.file 指向 hrv_events.csv。record 为其中的记录名，test_id 与当前测试一致。
+time_ms 指定原波毫秒时间列，green 指定绿光通道。提供 sample_rate、clock_source、
+tolerance_ms 以及可选的 delay_ms、acc 和 sampling。输出 wave_events.csv 记录原始事件号、
+时间、对应峰、时差、运动状态及未配对原因。仅在同一连续段且容差内唯一匹配时采用，重复峰不计有效配对。

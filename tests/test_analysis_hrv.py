@@ -169,3 +169,16 @@ def test_analyze_cli_help_lists_hrv_type():
 
     assert result.exit_code == 0
     assert "hrv" in result.output
+
+
+def test_hrv_manifest_includes_skipped_and_hashes(tmp_path):
+    data = tmp_path / "data"
+    _write_prealigned(data, "坐_1", _rr())
+    _write_prealigned(data, "坐_2", np.array([]))
+    result = run_analyze(
+        AnalyzeRequest(data, tmp_path / "out", analysis_type="hrv", report="markdown")
+    )
+    manifest = json.loads((result.output_dir / "analysis_manifest.json").read_text("utf8"))
+    assert [item["state"] for item in manifest["inputs"]] == ["OK", "SKIP"]
+    assert len(manifest["inputs"][0]["source_hashes"]["坐_1_prealigned.csv"]) == 64
+    assert result.conclusion_counts["跳过"] == 1 and len(result.batch.items) == 2

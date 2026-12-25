@@ -36,7 +36,12 @@ from health_tools.api.models import (
 from health_tools.api.operations import _context, _load_rule, _require_path
 from health_tools.core.analysis.artifacts import ArtifactIndex
 from health_tools.core.analysis.classification import classify_file, load_classification_rules
-from health_tools.core.analysis.delivery import verify_report, write_manifest, write_workbook
+from health_tools.core.analysis.delivery import (
+    verify_report,
+    write_hrv_manifest,
+    write_manifest,
+    write_workbook,
+)
 from health_tools.core.analysis.diagnosis import diagnose
 from health_tools.core.analysis.models import AnalysisRecord, AnalysisSegment
 from health_tools.core.analysis.psd import analyze_psd_directory
@@ -1630,9 +1635,19 @@ def _run_hrv_analysis(request: AnalyzeRequest, context: ExecutionContext) -> Ana
         for path in (result.csv_path, result.events_path, *result.figure_paths)
         if path is not None
     )
+    items += tuple(
+        ItemResult(ItemStatus.SKIP, item["name"], reason=item["reason"])
+        for item in result.summary.skipped
+    )
+    for path in reports:
+        verify_report(path)
     artifacts = tuple([*reports, result.summary_path, *detail_paths])
     state.complete("report", artifacts, fingerprint=report_fingerprint)
+    manifest = write_hrv_manifest(output, source, result.summary, request, state, artifacts)
+    artifacts = (*artifacts, manifest)
     counts = Counter(record.conclusion for record in result.summary.records)
+    if result.summary.skipped:
+        counts["跳过"] = len(result.summary.skipped)
     return AnalyzeResult(
         batch=BatchResult("analyze", items, artifacts),
         output_dir=output,

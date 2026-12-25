@@ -309,3 +309,145 @@ def test_matching_input_skips_conversion(tmp_path, monkeypatch):
     )
     case = dict(test_id="test", metric="spo2", file="source.csv", conversion=dict(chip="gh3036"))
     assert _run(tmp_path, [case])[0]["conversion"]["state"] == "not_needed"
+
+
+def test_mapping_first_difference(tmp_path):
+    frame = pd.DataFrame(
+        dict(FRAME_ID=range(400), TimeStamp=range(400), ir=500, wrong=[500] * 300 + [0] * 100)
+    )
+    frame.to_csv(tmp_path / "raw.csv", index=False)
+    frame.rename(columns={"wrong": "channel"})[["FRAME_ID", "channel"]].to_csv(
+        tmp_path / "out.csv", index=False
+    )
+    case = dict(
+        test_id="A",
+        metric="spo2",
+        file="raw.csv",
+        mapping_check=dict(
+            file="out.csv",
+            test_id="A",
+            source="confirmed rule",
+            keys=["FRAME_ID"],
+            columns=[dict(expected="ir", actual="wrong", target="channel")],
+        ),
+    )
+    record = _run(tmp_path, [case])[0]
+    assert record["mapping_check"]["first_difference"] == "300"
+    detail = pd.read_csv(tmp_path / "out/mapping_check.csv").iloc[0]
+    assert detail["count"] == 100 and detail["status"] == "confirmed_wrong_column"
+
+
+def test_hrv_wave_event_trace(tmp_path):
+    import numpy as np
+
+    t = np.arange(200)
+    pd.DataFrame(
+        dict(FRAME_ID=t, TimeStamp=t * 40, green=100 + 20 * np.sin(2 * np.pi * t / 25))
+    ).to_csv(tmp_path / "signal.csv", index=False)
+    (tmp_path / "events.csv").write_text(
+        "record,side,event_id,pair_id,anchor_ms,reason\nA,device,1,1,2240,\n"
+    )
+    case = dict(
+        test_id="A",
+        metric="ppi",
+        file="signal.csv",
+        wave_events=dict(
+            file="events.csv",
+            test_id="A",
+            record="A",
+            clock_source="sync",
+            sample_rate=25,
+            tolerance_ms=80,
+            time_ms="TimeStamp",
+            green="green",
+        ),
+    )
+    result = _run(tmp_path, [case])[0]
+    assert result["wave_events"]["counts"] == {"matched": 1}
+    assert pd.read_csv(tmp_path / "out/wave_events.csv").iloc[0]["peak_row"] == 56
+
+
+def test_truncated_clipped_no_reference_still_diagnosed(tmp_path):
+    from copy import deepcopy
+
+    case = _case(tmp_path)
+    case.update(metric="spo2", signal=dict(full_scale=100))
+    for cfg in (case["actual"], case["target"]):
+        cfg.update(channels={"r": "red"})
+    frame = pd.read_csv(tmp_path / "raw.csv")
+    frame.loc[1:, "r"] = 100
+    frame.iloc[1:].to_csv(tmp_path / "raw.csv", index=False)
+    normal = deepcopy(case)
+    normal["test_id"] = "normal"
+    del normal["alignment"]
+    calls = []
+    records = _run(tmp_path, [normal, case], lambda *args: calls.append(args))
+    assert not calls
+    assert [r["alignment"]["state"] for r in records] == ["not_requested", "blocked"]
+    for r in records:
+        assert r["integrity"] == "incomplete_continuous"
+        assert "无金标" in r["reference"]["reason"]
+        assert r["valid_outputs"] == 2
+        channel = r["windows"][0]["channels"]["r"]
+        assert channel["status"] == "clipped"
+        assert channel["clipped_ranges"][0]["first_frame"] == "1"
+        assert channel["clipped_ranges"][0]["last_frame"] == "2"
+
+
+def test_protocol_identifies_missing_both():
+    rows = [(i, 90, i) for i in range(1, 101) if i != 37]
+    result, _ = compare_outputs("A", "spo2", range(1, 101), rows, rows)
+    assert result["expected"] == 100 and result["paired"] == 99
+    assert not result["passed"] and result["first_issue"] == "37"
+    assert result["max_abs_diff"] == "0"
+
+
+@pytest.mark.parametrize(
+    "problem", ["delay", "time", "unit", "channel", "count", "boundary", "tolerance"]
+)
+def test_invalid_protocol_never_calls_executor(tmp_path, problem):
+    case = _case(tmp_path)
+    if problem == "delay":
+        case["alignment"]["comparison"] = {"delay": 1}
+    elif problem == "time":
+        for cfg in (case["actual"], case["target"]):
+            cfg["sample_rate"] = 20
+    elif problem == "unit":
+        case["time_unit"] = "s"
+    elif problem == "channel":
+        for cfg in (case["actual"], case["target"]):
+            cfg["channels"] = {"absent": "ir"}
+    elif problem == "count":
+        case["bounds"]["count"] = 10
+    elif problem == "boundary":
+        del case["bounds"]
+    else:
+        case["alignment"]["comparison"] = {"tolerance": 3}
+    calls = []
+    result = _run(tmp_path, [case], lambda *args: calls.append(args))[0]
+    assert not calls and result["alignment"]["state"] == "blocked"
+
+
+def test_reference_freeze_with_explicit_threshold(tmp_path):
+    case = _case(tmp_path)
+    del case["alignment"]
+    frame = pd.read_csv(tmp_path / "raw.csv")
+    frame["r"] = 90
+    frame.to_csv(tmp_path / "raw.csv", index=False)
+    case["reference"] = dict(
+        test_id="A",
+        subject="s",
+        device="d",
+        origin="boot",
+        unit="bpm",
+        time_unit="ms",
+        time_column="t",
+        column="r",
+        delay_ms=0,
+        tolerance_ms=0,
+        drift_ppm=0,
+        freeze_ms=80,
+    )
+    result = _run(tmp_path, [case])[0]["reference"]
+    assert result["samples"] == 0 and result["mae"] is None
+    assert result["counts"] == {"frozen_reference": 3}

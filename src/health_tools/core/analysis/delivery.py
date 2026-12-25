@@ -44,6 +44,34 @@ def write_manifest(output, source, records, request, workspace, paths):
                 conclusion=record.conclusion,
             )
         )
+    return _save_manifest(output, request, workspace, paths, inputs)
+
+
+def write_hrv_manifest(output, source, summary, request, workspace, paths):
+    root = source.parent if source.is_file() else source
+    inputs = []
+    for record in summary.records:
+        names = dict.fromkeys([record.device_source, record.polar_source])
+        hashes = {name: file_digest(root / name) for name in names if (root / name).is_file()}
+        inputs.append(
+            dict(
+                test_id=record.name,
+                source_hashes=hashes,
+                columns=sorted({event["column"] for event in record.events}),
+                samples=record.n,
+                retained=record.trace.get("retained"),
+                state="OK",
+                conclusion=record.conclusion,
+            )
+        )
+    for skipped in summary.skipped:
+        inputs.append(
+            dict(test_id=skipped["name"], state="SKIP", errors={"hrv": skipped["reason"]})
+        )
+    return _save_manifest(output, request, workspace, paths, inputs)
+
+
+def _save_manifest(output, request, workspace, paths, inputs):
     name = request.rule_file or f"analysis_{request.analysis_type}.yaml"
     path = RuleLoader._resolve_rule_path(name, "analysis")
     version = RuleLoader._load_yaml(path).get("version", "未声明")

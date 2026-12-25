@@ -64,7 +64,11 @@ def preflight_cmd(contract, output, resume):
     failed = 0
     for record in records:
         alignment = record.get("alignment", {})
-        failed += int(record["state"] != "completed" or alignment.get("passed") is False)
+        failed += int(
+            record["state"] != "completed"
+            or alignment.get("passed") is False
+            or record.get("mapping_check", {}).get("passed") is False
+        )
         click.echo(
             f"{record['test_id']} {record['metric']} {record['state']} 复现 {alignment.get('passed')}"
         )
