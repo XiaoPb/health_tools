@@ -1,6 +1,7 @@
 """离线跑库CSV输入预检。"""
 
 import csv
+import hashlib
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -32,6 +33,7 @@ class OfflineInputFilterResult:
     scanned_count: int = 0
     accepted_count: int = 0
     backup_dir: Optional[Path] = None
+    entries: List[dict] = field(default_factory=list)
     moved_files: List[MovedOfflineInput] = field(default_factory=list)
 
     @property
@@ -49,7 +51,7 @@ def _read_header(file_path: Path, chip_rule: ChipRule) -> Tuple[Optional[List[st
     try:
         with open(file_path, "r", encoding=chip_rule.encoding, newline="") as file:
             lines = []
-            for _ in range(MAX_PREVIEW_LINES):
+            for _ in range(max(MAX_PREVIEW_LINES, chip_rule.header_row)):
                 line = file.readline()
                 if line == "":
                     break
@@ -122,22 +124,78 @@ def move_offline_input(source: Path, input_dir: Path, reason: str) -> MovedOffli
     return MovedOfflineInput(source, target, reason)
 
 
-def filter_offline_inputs(input_dir: Path, chip_rule: ChipRule) -> OfflineInputFilterResult:
-    """严格校验CSV表头，并将不合规文件移到同级备份目录。"""
+def file_hash(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _row_error(source: Path, rule: ChipRule, header: List[str]) -> str:
+    try:
+        with source.open(encoding=rule.encoding, newline="") as stream:
+            for _ in range(rule.data_start_row - 1):
+                next(stream, None)
+            reader = csv.reader(stream, delimiter=rule.delimiter, strict=True)
+            for number, row in enumerate(reader, rule.data_start_row):
+                if len(row) != len(header):
+                    return f"第{number}行字段数 {len(row)}，期望 {len(header)}"
+                for name, value in zip(header, row):
+                    try:
+                        if not -(2**31) <= int(value) < 2**31:
+                            raise ValueError
+                    except ValueError:
+                        return f"第{number}行 {name} 需要 int32，实际 {value!r}"
+            return "" if reader.line_num else "无数据行"
+    except (OSError, UnicodeError, csv.Error) as exc:
+        return f"读取数据失败: {exc}"
+
+
+def filter_offline_inputs(
+    input_dir: Path, chip_rule: ChipRule, *, quarantine: bool = False
+) -> OfflineInputFilterResult:
+    """校验表头及数据，显式启用隔离时才移动不合规文件。"""
+    from health_tools.core.offline import _is_offline_tool_path_supported
+
     input_dir = input_dir.resolve()
     backup_dir = input_dir.parent / f"{input_dir.name}_mv"
-    result = OfflineInputFilterResult(backup_dir=backup_dir)
+    result = OfflineInputFilterResult(backup_dir=backup_dir if quarantine else None)
     expected_header = list(chip_rule.columns)
 
     for source in _iter_csv_files(input_dir):
         result.scanned_count += 1
         header, reason = _read_header(source, chip_rule)
-        if _headers_match(expected_header, header):
-            result.accepted_count += 1
-            continue
+        if not _is_offline_tool_path_supported(source):
+            header, reason = None, "路径无法用系统代码页编码"
+        if source.is_symlink():
+            header, reason = None, "符号链接输入不可用"
+        if header is not None and _headers_match(expected_header, header):
+            reason = _row_error(source, chip_rule, header)
+        elif not reason:
+            reason = f"表头与芯片规则不一致，期望 {expected_header}，实际 {header}"
+        try:
+            digest = file_hash(source)
+        except OSError as exc:
+            digest = ""
+            reason = f"无法计算原始哈希: {exc}"
+        entry = {
+            "path": source.relative_to(input_dir).as_posix(),
+            "sha256": digest,
+            "status": "rejected" if reason else "accepted",
+            "reason": reason,
+        }
+        result.entries.append(entry)
         if not reason:
-            reason = "表头与芯片规则不一致"
-
-        result.moved_files.append(move_offline_input(source, input_dir, reason))
+            result.accepted_count += 1
+        elif (
+            quarantine
+            and digest
+            and not source.is_symlink()
+            and _is_offline_tool_path_supported(source)
+        ):
+            moved = move_offline_input(source, input_dir, reason)
+            result.moved_files.append(moved)
+            entry["target"] = str(moved.target)
 
     return result

@@ -26,7 +26,7 @@ def test_discover_tasks_uses_root_only_without_child_directories(tmp_path: Path)
     assert [(task.input_dir, task.relative_dir) for task in tasks] == [(tmp_path, Path())]
 
 
-def test_discover_tasks_uses_csv_child_directories_and_ignores_root_csv(tmp_path: Path):
+def test_discover_tasks_uses_csv_child_directories_and_root_csv(tmp_path: Path):
     (tmp_path / "root.csv").write_text("x\n", encoding="utf-8")
     for name in ("B", "A"):
         folder = tmp_path / name / "nested"
@@ -36,14 +36,14 @@ def test_discover_tasks_uses_csv_child_directories_and_ignores_root_csv(tmp_path
 
     tasks = discover_offline_tasks(tmp_path)
 
-    assert [task.relative_dir for task in tasks] == [Path("A"), Path("B")]
+    assert [task.relative_dir for task in tasks] == [Path(), Path("A"), Path("B")]
 
 
-def test_discover_tasks_does_not_fall_back_to_root_when_children_have_no_csv(tmp_path: Path):
+def test_discover_tasks_includes_root_when_children_have_no_csv(tmp_path: Path):
     (tmp_path / "root.csv").write_text("x\n", encoding="utf-8")
     (tmp_path / "empty").mkdir()
 
-    assert discover_offline_tasks(tmp_path) == []
+    assert [task.relative_dir for task in discover_offline_tasks(tmp_path)] == [Path()]
 
 
 def test_discover_tasks_bounds_long_ids_and_hashes_distinct_names(monkeypatch, tmp_path: Path):
@@ -286,7 +286,7 @@ def test_run_offline_tasks_caps_active_workers_and_preserves_order(tmp_path: Pat
                 active -= 1
             return OfflineRunResult(success=True)
 
-    result = run_offline_tasks(tasks, lambda _task: Runner(), tmp_path, workers=20)
+    result = run_offline_tasks(tasks, lambda _task: Runner(), tmp_path, quarantine=True, workers=20)
 
     assert peak == 8
     assert [item.task.task_id for item in result.succeeded] == [task.task_id for task in tasks]
@@ -302,7 +302,7 @@ def test_run_offline_tasks_sorts_results_by_task_id_not_input_order(tmp_path: Pa
         def run(self, *_args, **_kwargs):
             return OfflineRunResult(success=True)
 
-    result = run_offline_tasks(tasks, lambda _task: Runner(), tmp_path, workers=1)
+    result = run_offline_tasks(tasks, lambda _task: Runner(), tmp_path, quarantine=True, workers=1)
 
     assert [item.task.task_id for item in result.succeeded] == ["0001", "0002"]
 
@@ -335,7 +335,7 @@ def test_run_offline_tasks_retries_different_failed_csvs(tmp_path: Path):
                 return OfflineRunResult(success=False, last_csv_path=second)
             return OfflineRunResult(success=True)
 
-    result = run_offline_tasks([task], lambda _task: Runner(), tmp_path, workers=1)
+    result = run_offline_tasks([task], lambda _task: Runner(), tmp_path, quarantine=True, workers=1)
 
     assert result.failed == ()
     assert result.succeeded[0].task.attempts == 3
@@ -371,7 +371,7 @@ def test_run_offline_tasks_passes_shared_log_path_and_attempt_number(tmp_path: P
                 return OfflineRunResult(success=False, last_csv_path=bad)
             return OfflineRunResult(success=True)
 
-    result = run_offline_tasks([task], lambda _task: Runner(), tmp_path, workers=1)
+    result = run_offline_tasks([task], lambda _task: Runner(), tmp_path, quarantine=True, workers=1)
 
     assert result.failed == ()
     assert calls == [(task.log_path, 1), (task.log_path, 2)]
@@ -399,7 +399,7 @@ def test_run_offline_tasks_appends_retry_after_other_pending_tasks(tmp_path: Pat
                 return OfflineRunResult(success=False, last_csv_path=failed_csv)
             return OfflineRunResult(success=True)
 
-    result = run_offline_tasks(tasks, Runner, tmp_path, workers=1)
+    result = run_offline_tasks(tasks, Runner, tmp_path, quarantine=True, workers=1)
 
     assert attempts == ["000A", "000B", "000C", "000A"]
     assert [item.task.task_id for item in result.succeeded] == ["000A", "000B", "000C"]
@@ -423,7 +423,7 @@ def test_run_offline_tasks_workers_one_preserves_attempt_order(tmp_path: Path):
             calls.append(self.task.task_id)
             return OfflineRunResult(success=True)
 
-    result = run_offline_tasks(tasks, Runner, tmp_path, workers=1)
+    result = run_offline_tasks(tasks, Runner, tmp_path, quarantine=True, workers=1)
 
     assert calls == [task.task_id for task in tasks]
     assert [item.task.task_id for item in result.succeeded] == calls
@@ -443,7 +443,7 @@ def test_run_offline_tasks_preserves_explicit_runner_error(tmp_path: Path):
                 last_csv_path=None,
             )
 
-    result = run_offline_tasks([task], lambda _task: Runner(), tmp_path, workers=1)
+    result = run_offline_tasks([task], lambda _task: Runner(), tmp_path, quarantine=True, workers=1)
 
     assert result.failed[0].reason == "无法创建离线工具日志: access denied"
 
@@ -492,7 +492,7 @@ def test_run_offline_tasks_isolates_unrecoverable_failures(tmp_path: Path, mode:
                 return OfflineRunResult(success=False, last_csv_path=missing)
             return OfflineRunResult(success=False, last_csv_path=bad)
 
-    result = run_offline_tasks(tasks, Runner, tmp_path, workers=2)
+    result = run_offline_tasks(tasks, Runner, tmp_path, quarantine=True, workers=2)
 
     assert [item.task.task_id for item in result.succeeded] == ["0001_good"]
     assert [item.reason for item in result.failed] == [reason]
@@ -518,7 +518,7 @@ def test_run_offline_tasks_isolates_runner_exception(tmp_path: Path):
                 raise RuntimeError("boom")
             return OfflineRunResult(success=True)
 
-    result = run_offline_tasks(tasks, Runner, tmp_path, workers=2)
+    result = run_offline_tasks(tasks, Runner, tmp_path, quarantine=True, workers=2)
 
     assert [item.task.task_id for item in result.succeeded] == ["0001_good"]
     assert result.failed[0].reason == "boom"
@@ -564,7 +564,7 @@ def test_run_offline_tasks_cancellation_stops_queue_refill(tmp_path: Path):
     thread = threading.Thread(target=trigger_cancel)
     thread.start()
     with pytest.raises(InterruptedError):
-        run_offline_tasks(tasks, Runner, tmp_path, workers=2, is_cancelled=cancel)
+        run_offline_tasks(tasks, Runner, tmp_path, quarantine=True, workers=2, is_cancelled=cancel)
     thread.join()
 
     assert submitted == [task.task_id for task in tasks[:2]]

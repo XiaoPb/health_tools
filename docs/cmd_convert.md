@@ -22,6 +22,7 @@ ghealth_tool convert --init-rule -c <chip> -i <source.csv> -o <template.yaml>
 | `--merge` | 合并多个文件为一个 |
 | `--split` | 按行数分割输出 |
 | `--init-rule` | 生成转换规则模板 |
+| `--workflow` | 规则工作流 scan、draft、answers、check |
 | `--filter` | 目录模式下仅处理文件名包含指定字符的 CSV |
 | `-v/--verbose` | 详细输出 |
 
@@ -188,3 +189,19 @@ ghealth_tool convert \
   -r "E:/LierdaWorkFiles/Chelsea_A/客户项目/舟海/Santos/问题处理/心率/0609/动态心率/convert_gh3036.yaml" \
   -v
 ```
+
+
+## 规则确认与试转
+
+```powershell
+ghealth_tool convert -i source.csv -c gh3036 --workflow scan -o scan.yaml
+ghealth_tool convert -i source.csv -c gh3036 --workflow draft -o draft.yaml
+ghealth_tool convert -i source.csv -c gh3036 --workflow answers -r draft.yaml -o rule.yaml
+ghealth_tool convert -i source.csv -c gh3036 --workflow check -r rule.yaml -o check.json
+```
+
+工作流使用单个 UTF-8 CSV 和新输出文件。扫描记录列名、目标芯片、行数与原始 SHA-256。
+草稿仅建议同名映射。执行 answers 前需核对并修改 `column_mapping`，逐项确认 ALGO 和 REF
+含义，再将 `confirmed` 设为 true。原始哈希变化时须重新核对。试转检查映射列、芯片、
+对齐、分段和 int32 输出。使用 `forward_fill` 时必须提供明确的 `split` 配置。
+check 输出源文件、规则和转换数据的 SHA-256、每段行数、补零列以及前五行样本。

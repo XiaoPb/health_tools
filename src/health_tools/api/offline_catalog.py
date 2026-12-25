@@ -27,6 +27,24 @@ def run_offline_catalog(request: OfflineCatalogRequest) -> OfflineCatalogResult:
     if request.chip_name is not None and not request.chip_name.strip():
         raise RequestValidationError("chip_name 不能为空")
 
+    if request.tool_root is not None:
+        from health_tools.api.offline_tee import candidates, discover
+
+        root = request.tool_root.resolve()
+        executables = discover(root, "TEE_Algorithm.exe")
+        return OfflineCatalogResult(
+            tuple(
+                OfflineVersionInfo(
+                    request.chip_name or "spo2",
+                    "tee",
+                    path.stem,
+                    False,
+                    len(executables) == 1,
+                    path,
+                )
+                for path in candidates(root)
+            )
+        )
     config = _get_offline_config()
     if not isinstance(config.versions, Mapping):
         raise OperationError("离线版本配置必须是映射")

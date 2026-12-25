@@ -43,14 +43,9 @@ ghealth_tool offline --list [--chip <chip>]
 
 ## 并行调度
 
-输入目录存在一级子目录时，每个递归包含 CSV 的一级子目录作为一个独立跑库任务；此时只
-调度这些一级子目录，忽略输入根目录 CSV。一级子目录超过并行数时，多余任务进入队列，
-有运行中的任务完成后再补位。`--workers` 默认 8，最多 8 个 `TEE_Algorithm.exe` 同时运行。
-
-输入目录没有任何一级子目录时，主目录作为唯一任务单线程运行，即使指定大于 1 的
-`--workers` 也不会拆分主目录中的 CSV。设置 `--workers 1` 时，含子目录的任务按稳定顺序
-逐个运行，但仍使用与并行模式相同的输出隔离和合并流程。存在一级子目录但其中都没有可
-处理 CSV 时会停止，不会回退处理根目录 CSV。
+根目录 CSV 单独组成一个任务，每个递归包含 CSV 的一级子目录分别组成任务。仅有根目录时
+使用单线程。多任务按稳定顺序入队，最多并发运行 `--workers` 个任务，默认 8。每个任务
+使用已通过预检的独立副本。输出目录应位于输入目录之外。
 
 为避免外部工具同时清理或覆盖同一个输出目录，每个任务先写入版本目录下的内部隔离层：
 
@@ -99,12 +94,15 @@ ghealth_tool offline --list [--chip <chip>]
 
 ### 输入预检
 
-实际跑库前会递归扫描输入目录中的 `.csv` 文件（扩展名不区分大小写），每个文件只读取
-前三行。CSV 表头展开后的列数和顺序必须与 `rules/chip/<chip>.yaml` 展开后的列定义一致；
+实际跑库前会递归扫描输入目录中的 `.csv` 文件（扩展名不区分大小写），校验数据区的
+字段数和 int32 值。CSV 表头展开后的列数和顺序必须与 `rules/chip/<chip>.yaml` 展开后的列定义一致；
 除完整 `REF_RESULT0`～`REF_RESULT15` 对应位置外，其他列名必须完全一致。完整 REF 对应的
 这 16 个位置允许使用任意非空列名；仅允许首列表头带 UTF-8 BOM，不会忽略大小写或额外空格。
 
-编码错误、文件行数不足、表头无法解析或表头不匹配的文件会移动到输入目录同级的
+默认保留全部原文件。输出目录中的 `offline_inputs.json` 记录每个文件的相对路径、原始
+SHA-256、accepted 或 rejected 状态和原因。通过 `--preflight` 可单独生成清单，无需算法工具。
+存在拒收项时命令返回非零状态，合规文件仍可运行。仅显式指定 `--quarantine` 时才将
+不合规文件移动到输入目录同级的
 `<输入目录名>_mv`，并保留原相对目录。例如：
 
 ```text
@@ -264,7 +262,7 @@ ghealth_tool offline -i data/ -c gh3220 --ppg-offset 4 \
 - 找不到算法版本、可执行文件或合规输入 CSV 时不会启动外部工具。
 - 外部工具返回非零状态但结果文件完整时，命令等待输出稳定后以警告继续整理；没有完整
   结果时记录失败。
-- 结果不完整时，从最后日志定位导致失败的 CSV，将它移动到同级
+- 默认报告失败路径并停止该任务。启用 `--quarantine` 时，从最后日志定位失败 CSV，将它移动到同级
   `<输入目录名>_mv` 并保留相对路径，然后把该子目录任务重新放到队列尾部。连续遇到
   不同失败文件时可继续隔离和重试；再次定位到同一个失败文件、日志无法定位 CSV、文件
   已不存在或隔离后没有剩余 CSV 时停止重试该任务。其他子目录任务仍会继续执行。
@@ -298,3 +296,33 @@ ghealth_tool offline -i data/ -c gh3220 --no-run
 # 跳过绘图和准确度统计
 ghealth_tool offline -i data/ -c gh3036 --no-plot --no-accuracy
 ```
+
+
+## SpO2 TEE 工具
+
+```powershell
+ghealth_tool offline --tool-root "工具目录" --list
+ghealth_tool offline --tool-root "工具目录" -i "转换结果" -o "参数预览" --all-versions --dry-run
+ghealth_tool offline --tool-root "工具目录" -i "转换结果" -o "跑库输出" --version <配置文件名>
+```
+
+根据 `goodix_spo2_config*_v数字.c` 发现版本，可指定完整文件名、配置名或唯一版本后缀。
+每个版本使用新的独立输出目录。多个候选时指定 `--tee-exe`、`--tee-net`、`--tee-debug`。
+参数包含程序、输入、输出、网络参数及按原顺序读取的 35 个调试字段和 33 个算法字段。
+默认启用历史界面覆盖，`--tee-raw` 关闭，`--tee-set 字段名=值` 或 `--tee-set 序号=值`
+可以重复指定，序号从 0 开始，允许修改 4～71。移除 `--dry-run` 后执行工具，使用
+`--timeout` 限制每个版本耗时。`tee.json` 记录参数、退出状态、结果与 sta 文件数量，
+`tee.log` 保存工具输出。非零退出码或缺少结果 CSV 会标记失败。
+
+## SpO2 图表
+
+```powershell
+ghealth_tool offline --spo2-charts -i sample_result.csv -o charts --signal-path sample_signal_ch0.csv --calibration config.c --skin-column skin --exposure-column exposure --exposure-bin 0 --exposure-bin 20 --exposure-bin 100
+```
+
+输入单个结果文件并使用新输出目录。指定信号文件后绘制血氧、红光与红外 PI、三轴 ACC。
+标定六联图及 `levels.csv` 按分组输出，`groups.csv` 记录分组及系数来源。曝光边界严格递增，
+首区间包含左端点，其余区间左开右闭。net 使用 `chl0_netrvalue` 和 `chl0_netspo2`，
+td 使用 `chl0_tdrvalue` 和外部配置中的二次曲线。第二分支需显式传入
+`--curve-branch b --confirm-branch`。缺少有效系数或未确认第二分支时，保留 td 比值统计，
+误差样本数为零。命中率按有效误差样本计算，以 0～1 表示。

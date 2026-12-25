@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -98,11 +99,46 @@ def _cancel_callback(context: ExecutionContext):
     return check
 
 
-def _filter_input_files(input_dir: Path, chip_name: str):
+def _write_manifest(output_dir, filtered):
+    output_dir.mkdir(parents=True, exist_ok=True)
+    path = output_dir / "offline_inputs.json"
+    temporary = path.with_suffix(".json.tmp")
+    temporary.write_text(
+        json.dumps(filtered.entries, ensure_ascii=False, indent=2), encoding="utf8"
+    )
+    temporary.replace(path)
+    return path
+
+
+def _stage_inputs(tasks, input_dir, filtered):
+    from dataclasses import replace
+
+    from health_tools.core.offline_input_filter import file_hash
+
+    staged = []
+    for task in tasks:
+        target = task.raw_output.parent / "inputs"
+        for entry in filtered.entries:
+            relative = Path(entry["path"])
+            if entry["reason"] or relative.parent.parts[:1] != task.relative_dir.parts:
+                continue
+            destination = target / relative.relative_to(task.relative_dir)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(input_dir / relative, destination)
+            if file_hash(destination) != entry["sha256"]:
+                raise OperationError(f"预检后输入发生变化: {relative}")
+        if target.exists():
+            staged.append(replace(task, input_dir=target, staged=True))
+    return staged
+
+
+def _filter_input_files(input_dir: Path, chip_name: str, quarantine: bool = False):
     from health_tools.core.offline_input_filter import filter_offline_inputs
     from health_tools.rules.loader import RuleLoader
 
-    return filter_offline_inputs(input_dir, RuleLoader.load_chip_rule(chip_name))
+    return filter_offline_inputs(
+        input_dir, RuleLoader.load_chip_rule(chip_name), quarantine=quarantine
+    )
 
 
 def _clean_version_outputs(version_output: Path) -> None:
@@ -152,6 +188,24 @@ def run_offline(
     except ValueError as exc:
         raise RequestValidationError(str(exc)) from exc
     use_custom_accuracy = accuracy_thresholds is not None or request.accuracy_inclusive
+    if request.spo2_charts:
+        from health_tools.api.offline_spo2 import run_charts
+
+        if (
+            request.tool_root
+            or request.do_list
+            or request.preflight
+            or request.quarantine
+            or request.dry_run
+        ):
+            raise RequestValidationError("SpO2 图表与跑库、预检或目录发现选项冲突")
+        return run_charts(request)
+    if request.tool_root is not None:
+        from health_tools.api.offline_tee import run_tee
+
+        return run_tee(request, ctx)
+    if request.dry_run:
+        raise RequestValidationError("dry_run 需要 tool_root")
     if request.do_list:
         ctx.check_cancelled("list")
         ctx.emit(ProgressEvent("offline", "list", 0, 1, "读取版本"))
@@ -171,6 +225,26 @@ def run_offline(
     if not input_dir.is_dir():
         raise RequestValidationError(f"输入路径必须是目录: {input_dir}")
     output_dir = request.output_path or input_dir.parent / f"{input_dir.name}_offline_result"
+    if request.preflight and (request.no_run or request.quarantine):
+        raise RequestValidationError("只读预检不能与跳过跑库或隔离同时使用")
+    if not request.no_run and output_dir.resolve().is_relative_to(input_dir.resolve()):
+        raise RequestValidationError("输出目录必须位于输入目录之外")
+    if request.preflight:
+        if not request.chip_name:
+            raise RequestValidationError("预检需要 chip_name")
+        filtered = _filter_input_files(input_dir, request.chip_name)
+        manifest = _write_manifest(output_dir, filtered)
+        preview_items = [
+            ItemResult(
+                ItemStatus.OK if not entry["reason"] else ItemStatus.FAIL,
+                entry["path"],
+                reason=entry["reason"],
+            )
+            for entry in filtered.entries
+        ]
+        if not preview_items:
+            preview_items.append(ItemResult(ItemStatus.FAIL, str(input_dir), reason="没有 CSV"))
+        return OfflineResult(_batch("offline", preview_items, [manifest]), output_dir)
     target_versions = _resolve_versions(request)
     if request.no_run and target_versions == [None]:
         target_versions = _discover_versions(output_dir) or target_versions
@@ -179,6 +253,7 @@ def run_offline(
     runners: Dict[Optional[str], OfflineRunner] = {}
     runner_messages: Dict[Optional[str], str] = {}
 
+    filtered = None
     if not request.no_run:
         if not request.chip_name:
             raise RequestValidationError("执行跑库需要 chip_name")
@@ -216,11 +291,13 @@ def run_offline(
             except OfflineConfigError as exc:
                 raise RequestValidationError(f"离线工具配置无效: {exc}") from exc
         try:
-            filtered = _filter_input_files(input_dir, request.chip_name)
+            filtered = _filter_input_files(input_dir, request.chip_name, request.quarantine)
         except Exception as exc:
             raise OperationError(str(exc)) from exc
+        if filtered is not None:
+            manifest = _write_manifest(output_dir, filtered)
         if filtered is not None and filtered.accepted_count == 0:
-            raise OperationError("没有符合芯片规则的 CSV 文件，已停止跑库")
+            raise OperationError(f"没有符合芯片规则的 CSV 文件，已停止跑库: {manifest}")
     elif multi_version:
         missing = [
             output_dir / str(version)
@@ -234,6 +311,13 @@ def run_offline(
 
     items: List[ItemResult] = []
     artifacts: List[Path] = []
+    if filtered is not None:
+        artifacts.append(manifest)
+        items.extend(
+            ItemResult(ItemStatus.FAIL, entry["path"], reason=entry["reason"])
+            for entry in filtered.entries
+            if entry["reason"]
+        )
     log_paths: List[Path] = []
     reports = []
     total_stages = len(target_versions) * (
@@ -264,6 +348,8 @@ def run_offline(
                     raise OperationError("一级子目录中没有可处理 CSV")
                 _clean_version_outputs(version_output)
                 tasks = assign_task_outputs(discovered_tasks, version_output)
+                if filtered is not None:
+                    tasks = _stage_inputs(tasks, input_dir, filtered)
 
                 def runner_factory(_task):
                     return OfflineRunner(
@@ -283,6 +369,7 @@ def run_offline(
                     tasks,
                     runner_factory,
                     input_dir,
+                    quarantine=request.quarantine,
                     workers=(
                         1
                         if len(tasks) == 1 and tasks[0].relative_dir == Path()
@@ -331,6 +418,15 @@ def run_offline(
                 error = getattr(run_result, "error", None)
                 if error:
                     detail.append(f"错误: {error}")
+                if task.moved_files and filtered is not None:
+                    for moved in task.moved_files:
+                        relative = moved.source.relative_to(input_dir.resolve()).as_posix()
+                        for entry in filtered.entries:
+                            if entry["path"] == relative:
+                                entry.update(
+                                    status="rejected", reason=moved.reason, target=str(moved.target)
+                                )
+                    _write_manifest(output_dir, filtered)
                 if task.moved_files:
                     detail.append("移动失败文件:")
                     detail.extend(str(moved.target) for moved in task.moved_files)

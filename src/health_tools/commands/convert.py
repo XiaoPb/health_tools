@@ -193,6 +193,11 @@ def _generate_rule_template(
 @click.option("--to", "to_format", help="目标格式: compact|expand|chip")
 @click.option("--merge", is_flag=True, help="合并多个文件")
 @click.option("--split", type=int, help="按大小分割文件（行数）")
+@click.option(
+    "--workflow",
+    type=click.Choice(["scan", "draft", "answers", "check"]),
+    help="转换规则工作流阶段",
+)
 @click.option("--init-rule", is_flag=True, help="生成转换规则模板")
 @click.option("--filter", "filter_name", help="仅处理文件名包含指定字符的CSV文件（目录模式）")
 @click.option("-v", "--verbose", is_flag=True, help="详细输出模式")
@@ -207,6 +212,7 @@ def convert_cmd(
     to_format: Optional[str],
     merge: bool,
     split: Optional[int],
+    workflow: Optional[str],
     init_rule: bool,
     filter_name: Optional[str],
     verbose: bool,
@@ -227,6 +233,7 @@ def convert_cmd(
                     to_format=to_format,
                     merge=merge,
                     split=split,
+                    workflow=workflow,
                     init_rule=init_rule,
                     filter_name=filter_name,
                 ),

@@ -238,6 +238,7 @@ class OfflineVersionInfo:
     version: str
     is_default: bool
     exe_available: bool
+    config_path: Optional[Path] = None
 
 
 @dataclass(frozen=True)
@@ -326,6 +327,7 @@ class ConvertRequest:
     split: Optional[int] = None
     init_rule: bool = False
     filter_name: Optional[str] = None
+    workflow: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -422,6 +424,7 @@ class RuleSaveRequest:
 @dataclass(frozen=True)
 class OfflineCatalogRequest:
     chip_name: Optional[str] = None
+    tool_root: Optional[Path] = None
 
 
 @dataclass(frozen=True)
@@ -465,6 +468,23 @@ class OfflineRequest:
     accuracy_thresholds: Optional[Tuple[float, ...]] = None
     accuracy_inclusive: bool = False
     workers: int = 8
+    quarantine: bool = False
+    preflight: bool = False
+    tool_root: Optional[Path] = None
+    tee_net: Optional[Path] = None
+    tee_debug: Optional[Path] = None
+    tee_exe: Optional[Path] = None
+    tee_overrides: Tuple[str, ...] = ()
+    tee_raw: bool = False
+    dry_run: bool = False
+    spo2_charts: bool = False
+    signal_path: Optional[Path] = None
+    calibration: Optional[Path] = None
+    curve_branch: str = "a"
+    confirm_branch: bool = False
+    skin_column: Optional[str] = None
+    exposure_column: str = "exposure"
+    exposure_bins: Tuple[float, ...] = ()
 
 
 @dataclass(frozen=True)

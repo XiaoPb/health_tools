@@ -341,6 +341,12 @@ def run_convert(
     from health_tools.rules.loader import RuleLoader
 
     ctx = _context(context)
+    if request.workflow:
+        from health_tools.api.convert_workflow import workflow
+
+        if request.merge or request.split or request.filter_name:
+            raise RequestValidationError("工作流仅支持单个输入文件")
+        return workflow(request)
     if request.init_rule:
         if not request.chip_name:
             raise RequestValidationError("init_rule 需要 chip_name")
@@ -357,6 +363,8 @@ def run_convert(
     source = _require_path(request.input_path)
     rule = _load_rule(RuleLoader.load_convert_rule, request.rule_file, "转换")
     chip_rule = None
+    if rule.target_chip and request.chip_name and rule.target_chip != request.chip_name:
+        raise RequestValidationError("规则目标芯片与指定芯片冲突")
     if rule.target_chip:
         chip_rule = _load_rule(RuleLoader.load_chip_rule, rule.target_chip, "芯片")
     elif request.chip_name:

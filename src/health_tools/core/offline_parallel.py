@@ -29,6 +29,7 @@ class OfflineTask:
     attempts: int = 0
     last_failed_csv: Optional[Path] = None
     moved_files: Tuple[MovedOfflineInput, ...] = ()
+    staged: bool = False
 
 
 @dataclass(frozen=True)
@@ -99,11 +100,14 @@ def discover_offline_tasks(input_dir: Path) -> List[OfflineTask]:
     """按离线跑库约定发现输入任务，并按目录名稳定排序。"""
     input_dir = Path(input_dir)
     children = sorted(path for path in input_dir.iterdir() if path.is_dir())
-    if not children:
-        return [OfflineTask("0000_root", input_dir, Path())]
+    root = (
+        [OfflineTask("0000_root", input_dir, Path())]
+        if any(path.is_file() and path.suffix.lower() == ".csv" for path in input_dir.iterdir())
+        else []
+    )
 
     candidates = [path for path in children if count_supported_csv_files(path) > 0]
-    return [
+    return root + [
         OfflineTask(
             task_id=_build_task_id(index, path.name),
             input_dir=path,
@@ -207,6 +211,7 @@ def run_offline_tasks(
     runner_factory: Callable[[OfflineTask], object],
     input_root: Path,
     *,
+    quarantine: bool = False,
     workers: int = 8,
     timeout: int = 300,
     settle_timeout: int = 10,
@@ -307,8 +312,24 @@ def run_offline_tasks(
                         attempted_task, run_result, "失败 CSV 已不存在"
                     )
                     continue
+                if not quarantine or not last_csv.is_relative_to(task.input_dir.resolve()):
+                    results[task.task_id] = failed_result(
+                        attempted_task,
+                        run_result,
+                        f"{last_csv}: {run_result.error or '算法执行失败'}",
+                    )
+                    continue
                 try:
-                    moved = move_offline_input(last_csv, input_root, "算法执行失败")
+                    source = last_csv
+                    if task.staged:
+                        source = (
+                            input_root
+                            / task.relative_dir
+                            / last_csv.relative_to(task.input_dir.resolve())
+                        )
+                    moved = move_offline_input(source, input_root, "算法执行失败")
+                    if task.staged:
+                        last_csv.unlink()
                 except Exception as exc:
                     results[task.task_id] = failed_result(attempted_task, run_result, str(exc))
                     continue

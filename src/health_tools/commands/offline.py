@@ -47,6 +47,25 @@ TIMEOUT_SECONDS_PER_EXTRA_FILE = 20
 )
 @click.option("--no-accuracy", is_flag=True, help="跳过准确度统计")
 @click.option("--no-plot", is_flag=True, help="跳过PSD时频图绘制")
+@click.option("--spo2-charts", is_flag=True, help="绘制 SpO2 结果和标定图")
+@click.option("--signal-path", type=click.Path(path_type=Path), help="信号 CSV")
+@click.option("--calibration", type=click.Path(path_type=Path), help="标定系数配置文件")
+@click.option("--curve-branch", type=click.Choice(["a", "b"]), default="a", help="标定分支")
+@click.option("--confirm-branch", is_flag=True, help="确认第二分支生效")
+@click.option("--skin-column", help="肤色分组列")
+@click.option("--exposure-column", default="exposure", help="曝光列")
+@click.option(
+    "--exposure-bin", "exposure_bins", multiple=True, type=float, help="曝光分箱边界，可重复"
+)
+@click.option("--tool-root", type=click.Path(path_type=Path), help="SpO2 TEE 工具根目录")
+@click.option("--tee-net", type=click.Path(path_type=Path), help="网络参数文件")
+@click.option("--tee-debug", type=click.Path(path_type=Path), help="调试参数文件")
+@click.option("--tee-exe", type=click.Path(path_type=Path), help="指定 TEE 可执行文件")
+@click.option("--tee-set", "tee_overrides", multiple=True, help="字段或参数序号=值")
+@click.option("--tee-raw", is_flag=True, help="关闭历史界面参数覆盖")
+@click.option("--dry-run", is_flag=True, help="仅生成 TEE 参数清单")
+@click.option("--preflight", is_flag=True, help="仅校验输入并输出清单")
+@click.option("--quarantine", is_flag=True, help="显式移动不合规及算法失败文件")
 @click.option("--no-run", is_flag=True, help="跳过跑库，直接整理/统计/绘图")
 @click.option("--list", "do_list", is_flag=True, help="列出可用芯片和版本")
 @click.option("--timeout", type=int, default=DEFAULT_TIMEOUT, help="超时时间（秒，默认300）")
@@ -76,6 +95,23 @@ def offline_cmd(
     ppg_maps: Tuple[str, ...],
     no_accuracy: bool,
     no_plot: bool,
+    spo2_charts: bool,
+    signal_path: Optional[Path],
+    calibration: Optional[Path],
+    curve_branch: str,
+    confirm_branch: bool,
+    skin_column: Optional[str],
+    exposure_column: str,
+    exposure_bins: Tuple[float, ...],
+    tool_root: Optional[Path],
+    tee_net: Optional[Path],
+    tee_debug: Optional[Path],
+    tee_exe: Optional[Path],
+    tee_overrides: Tuple[str, ...],
+    tee_raw: bool,
+    dry_run: bool,
+    preflight: bool,
+    quarantine: bool,
     no_run: bool,
     do_list: bool,
     timeout: int,
@@ -107,6 +143,23 @@ def offline_cmd(
                     ppg_maps=ppg_maps,
                     no_accuracy=no_accuracy,
                     no_plot=no_plot,
+                    spo2_charts=spo2_charts,
+                    signal_path=signal_path,
+                    calibration=calibration,
+                    curve_branch=curve_branch,
+                    confirm_branch=confirm_branch,
+                    skin_column=skin_column,
+                    exposure_column=exposure_column,
+                    exposure_bins=exposure_bins,
+                    tool_root=tool_root,
+                    tee_net=tee_net,
+                    tee_debug=tee_debug,
+                    tee_exe=tee_exe,
+                    tee_overrides=tee_overrides,
+                    tee_raw=tee_raw,
+                    dry_run=dry_run,
+                    preflight=preflight,
+                    quarantine=quarantine,
                     no_run=no_run,
                     do_list=do_list,
                     timeout=timeout,
@@ -118,6 +171,10 @@ def offline_cmd(
                 context=context,
             )
         )
+    if do_list and tool_root:
+        for version in result.versions:
+            console.print(version)
+        return
     if do_list:
         from health_tools.core.offline import get_category_label, get_offline_config, list_versions
 

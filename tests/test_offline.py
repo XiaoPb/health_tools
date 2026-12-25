@@ -1166,7 +1166,7 @@ def test_offline_filters_once_before_multi_version_run(monkeypatch, tmp_path):
     monkeypatch.setattr(
         offline_command,
         "_filter_input_files",
-        lambda input_path, chip: filter_calls.append((input_path, chip)),
+        lambda input_path, chip, *args: filter_calls.append((input_path, chip)),
     )
     monkeypatch.setattr(offline_command, "_validate_local_cmd_configs", lambda exes: None)
     monkeypatch.setattr(
@@ -1193,7 +1193,7 @@ def test_offline_filters_once_before_multi_version_run(monkeypatch, tmp_path):
     monkeypatch.setattr(
         offline_api,
         "_filter_input_files",
-        lambda input_path, chip: filter_calls.append((input_path, chip)),
+        lambda input_path, chip, *args: filter_calls.append((input_path, chip)),
     )
     monkeypatch.setattr(
         offline,
@@ -1294,7 +1294,7 @@ def test_offline_default_timeout_uses_filtered_file_count(monkeypatch, tmp_path)
     monkeypatch.setattr(offline, "find_exe", lambda *args: exe_path)
     monkeypatch.setattr(offline, "OfflineRunner", FakeRunner)
 
-    def api_remove_one_file(input_path, chip):
+    def api_remove_one_file(input_path, chip, *args):
         remove_one_file(input_path, chip)
         return None
 
@@ -1324,8 +1324,8 @@ def test_filter_input_files_stops_when_no_csv_is_accepted(monkeypatch, tmp_path)
     with pytest.raises(SystemExit):
         offline_command._filter_input_files(input_dir, "gh3036")
 
-    assert not (input_dir / "bad.csv").exists()
-    assert (tmp_path / "input_mv" / "bad.csv").exists()
+    assert (input_dir / "bad.csv").exists()
+    assert not (tmp_path / "input_mv" / "bad.csv").exists()
 
 
 def test_offline_validates_ppg_mapping_before_filtering_input(monkeypatch, tmp_path):
@@ -1384,6 +1384,7 @@ def test_offline_validates_ppg_mapping_before_filtering_input(monkeypatch, tmp_p
 def test_offline_ppg_options_are_passed_to_runner(monkeypatch, tmp_path):
     input_dir = tmp_path / "input"
     input_dir.mkdir()
+    _write_valid_chip_csv(input_dir / "sample.csv")
     output_dir = tmp_path / "output"
     exe_path = tmp_path / "gh3036" / "exclusive" / "v1" / offline.EXE_NAME
     exe_path.parent.mkdir(parents=True)
