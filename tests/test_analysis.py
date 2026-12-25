@@ -1704,6 +1704,7 @@ def test_spo2_rejects_excessive_motion_even_when_accuracy_is_normal(tmp_path: Pa
     ).to_csv(source, index=False)
     rule = RuleLoader.load_analysis_rule("analysis_spo2.yaml")
 
+    rule.sampling.update(acc_unit="g", acc_range_g=4, acc_synchronous=True)
     result, _, _ = analyze_raw_file(source, rule, "spo2")
     decision = diagnose({**result["features"], **result["metrics"]}, rule)
 
@@ -1785,7 +1786,7 @@ def test_spo2_low_pi_requires_recollection(tmp_path: Path):
             "FRAME_ID": np.arange(count),
             "ACCX": np.zeros(count),
             "ACCY": np.zeros(count),
-            "ACCZ": np.full(count, 512),
+            "ACCZ": 1 + np.sin(2 * np.pi * time) / 512,
             "Ipd0": 1000 + np.sin(2 * np.pi * time),
             "Ipd1": 900 + np.sin(2 * np.pi * time) * 0.8,
             "REF_RESULT5": np.full(count, 98.0),
@@ -1794,6 +1795,7 @@ def test_spo2_low_pi_requires_recollection(tmp_path: Path):
     ).to_csv(source, index=False)
     rule = RuleLoader.load_analysis_rule("analysis_spo2.yaml")
 
+    rule.sampling.update(acc_unit="g", acc_range_g=4, acc_synchronous=True)
     result, _, _ = analyze_raw_file(source, rule, "spo2")
     decision = diagnose({**result["features"], **result["metrics"]}, rule)
 
@@ -3293,3 +3295,51 @@ def test_algorithm_strategy_causes_never_offer_actions(feature: str, cause_id: s
     )
     assert decision["cause"]["id"] == cause_id
     assert decision["actions"] == []
+
+
+def test_analysis_preserves_failed_check_and_workbook(tmp_path: Path):
+    from openpyxl import load_workbook
+
+    rule = RuleLoader.load_chip_rule("gh3036")
+    source = tmp_path / "bad.csv"
+    data = pd.DataFrame(0, index=range(10), columns=rule.columns)
+    data["ACCX"] = 0.5
+    with source.open("w", encoding="utf8", newline="") as f:
+        f.write(rule.csv["info"] + "\n")
+        data.to_csv(f, index=False)
+    original = source.read_bytes()
+    out = tmp_path / "out"
+    result = run_analyze(
+        AnalyzeRequest(
+            source,
+            out,
+            analysis_type="spo2",
+            chip_name="gh3036",
+            report="xlsx",
+            allow_offline=False,
+        )
+    )
+    assert result.batch.items[0].status.value == "FAIL"
+    errors = json.loads((out / "analysis_summary.json").read_text("utf8"))[0]["features"][
+        "stage_errors"
+    ]
+    assert "int32" in errors["raw"] and "int32" in errors["check"]
+    book = load_workbook(out / "analysis_report.xlsx", read_only=True)
+    assert "int32" in book["逐文件"]["C2"].value
+    book.close()
+    manifest = json.loads((out / "analysis_manifest.json").read_text("utf8"))
+    assert len(manifest["rule_sha256"]) == 64 and manifest["rule_version"] == "1.0"
+    assert source.read_bytes() == original
+
+
+def test_resume_rejects_identical_stat_different_contents(tmp_path):
+    import os
+
+    from health_tools.core.analysis.workspace import StageArtifact
+
+    path = tmp_path / "data"
+    path.write_bytes(b"123")
+    artifact = StageArtifact.from_path(path)
+    path.write_bytes(b"124")
+    os.utime(path, ns=(artifact.mtime_ns, artifact.mtime_ns))
+    assert not artifact.matches()

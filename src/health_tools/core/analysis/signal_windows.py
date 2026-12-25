@@ -25,7 +25,9 @@ def _motion(values: np.ndarray, rate: float, rule: AnalysisRule, synced: bool) -
         orientation="unknown",
         unit=unit,
         range_g=limit,
-        complete_ratio=float(np.isfinite(values).all(axis=1).mean()),
+        complete_ratio=(
+            float(np.isfinite(values).all(axis=1).mean()) if values.shape[1] == 3 else 0.0
+        ),
         motion_rms=None,
         synced=synced,
     )
@@ -228,7 +230,7 @@ def analyze_windows(
         frame,
         frame_column=frame_name if frame_name in frame else None,
         time_column=time_col,
-        max_gap=gap,
+        max_gap=gap if time_col else None,
         modulus=config.get("frame_modulus"),
         step=config.get("frame_step", 1),
     )

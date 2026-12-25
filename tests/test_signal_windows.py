@@ -117,3 +117,66 @@ def test_prealigned_events(tmp_path):
     assert events.loc[events.reason == "重复上报", "row"].tolist() == [9]
     assert events.retained.sum() == 46
     assert events.loc[events.retained, "pair_id"].value_counts().eq(2).all()
+
+
+def test_hrv_drift_and_interval_patterns(tmp_path):
+    n = 60
+    device = np.full(n, 800)
+    device[10] = 1600
+    device[40:42] = 400
+    data = pd.DataFrame(
+        dict(device=device, polar_raw=800, a=np.arange(n) * 802 + 25, b=np.arange(n) * 800)
+    )
+    data.to_csv(tmp_path / "pair.csv", index=False)
+    rule = HrvRule(
+        inputs=HrvInputsRule(
+            path_regex=r"(?P<name>pair)\.csv", device_timestamp="a", polar_timestamp="b"
+        ),
+        reports=HrvReportsRule(charts=False, xlsx=False),
+    )
+    result = run_hrv_analysis(tmp_path, rule, tmp_path / "out", report="markdown")
+    record = result.summary.records[0]
+    assert record.trace["delay_status"] == "时延变化"
+    assert record.trace["segments"][0]["delay_change_ms"] == 98
+    assert record.trace["segments"][1]["delay_change_ms"] == 18
+    events = pd.read_csv(result.events_path)
+    assert events.interval_pattern.str.contains("missed", na=False).sum() == 2
+    assert events.interval_pattern.str.contains("extra", na=False).sum() == 4
+    assert record.trace["retained"] == 57
+
+
+def test_reference_review_covers_actual_seconds(tmp_path):
+    frame = _signals()
+    frame["REF_RESULT0"] = 80
+    frame["ALGO_RESULT0"] = 80
+    frame.loc[50:74, "REF_RESULT0"] = np.nan
+    path = tmp_path / "source.csv"
+    frame.to_csv(path, index=False)
+    output = analyze_raw_file(
+        path,
+        AnalysisRule(
+            columns=dict(reference="REF_RESULT0", prediction="ALGO_RESULT0", timestamp="TimeStamp"),
+            sampling=dict(sample_rate=25),
+        ),
+        "hr",
+    )[0]
+    window = output["features"]["signal_windows"][0]
+    assert window["polar_review"] == [
+        dict(start_s=2, end_s=3, start_row=50, end_row=75, excluded_samples=25)
+    ]
+    assert "reference_gap" in output["features"]["cause_coverage"]
+
+
+def test_no_reference_never_masks_waveform_failure(tmp_path):
+    from health_tools.core.analysis.diagnosis import diagnose
+    from health_tools.rules.loader import RuleLoader
+
+    frame = _signals()
+    frame["Ipd0"] = 100
+    frame["ALGO_RESULT0"] = 70
+    path = tmp_path / "signal.csv"
+    frame.to_csv(path, index=False)
+    rule = RuleLoader.load_analysis_rule("analysis_hr.yaml")
+    result = analyze_raw_file(path, rule, "hr")[0]
+    assert result["metrics"]["mae"] is None
+    assert diagnose(result["features"], rule)["cause"]["id"] == "signal_flat"

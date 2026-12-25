@@ -516,6 +516,8 @@ class AnalyzeRequest:
     classify: Tuple[str, ...] = ()
     include_categories: Tuple[str, ...] = ()
     fast_report: bool = False
+    ppt_template: Optional[Path] = None
+    ppt_layout: int = 5
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "input_path", Path(self.input_path))

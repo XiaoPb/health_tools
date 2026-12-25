@@ -36,6 +36,7 @@ from health_tools.api.models import (
 from health_tools.api.operations import _context, _load_rule, _require_path
 from health_tools.core.analysis.artifacts import ArtifactIndex
 from health_tools.core.analysis.classification import classify_file, load_classification_rules
+from health_tools.core.analysis.delivery import verify_report, write_manifest, write_workbook
 from health_tools.core.analysis.diagnosis import diagnose
 from health_tools.core.analysis.models import AnalysisRecord, AnalysisSegment
 from health_tools.core.analysis.psd import analyze_psd_directory
@@ -51,7 +52,7 @@ from health_tools.core.analysis.reporting import (
     write_ppt,
     write_structured,
 )
-from health_tools.core.analysis.workspace import AnalysisWorkspace, request_fingerprint
+from health_tools.core.analysis.workspace import AnalysisWorkspace, file_digest, request_fingerprint
 from health_tools.rules.loader import RuleLoader
 
 ANALYSIS_AUXILIARY_CSVS = {
@@ -63,6 +64,15 @@ ANALYSIS_AUXILIARY_CSVS = {
 
 
 def _validate(request: AnalyzeRequest) -> None:
+    if request.ppt_template or request.ppt_layout != 5:
+        if (
+            request.fast_report
+            or request.analysis_type == "hrv"
+            or request.report not in {"all", "pptx"}
+        ):
+            raise RequestValidationError("模板与版式仅支持常规 HR、SpO2 和 other 的 PPT 报告")
+        if request.ppt_template and not Path(request.ppt_template).is_file():
+            raise RequestValidationError("PPT 模板不存在")
     if request.fast_report and (request.check_report_path is None or not request.figure_paths):
         raise RequestValidationError("--fast-report 必须同时提供 --check-report 和 --figure-dir")
     if request.analysis_type not in {"hr", "spo2", "other", "hrv"}:
@@ -96,8 +106,8 @@ def _validate(request: AnalyzeRequest) -> None:
         "other",
     }:
         raise RequestValidationError("activity 场景不受支持")
-    if request.report not in {"markdown", "pptx", "all"}:
-        raise RequestValidationError("report 仅支持 markdown、pptx 或 all")
+    if request.report not in {"markdown", "pptx", "xlsx", "all"}:
+        raise RequestValidationError("report 仅支持 markdown、pptx、xlsx 或 all")
     if request.sample_rate is not None and request.sample_rate <= 0:
         raise RequestValidationError("sample_rate 必须大于 0")
     if request.workers < 1:
@@ -230,8 +240,11 @@ def _remove_owned_analysis_outputs(output: Path) -> None:
         output / "segment_diagnosis.csv",
         output / "analysis_report.md",
         output / "analysis_report.pptx",
+        output / "analysis_report.xlsx",
+        output / "analysis_manifest.json",
         output / "hrv_summary.json",
         output / "hrv_summary.csv",
+        output / "hrv_events.csv",
         output / "hrv_result.xlsx",
         output / "stages",
         output / "figures",
@@ -507,6 +520,10 @@ def _refresh_diagnosis(record: AnalysisRecord, rule) -> None:
     record.conclusion = decision["conclusion"]
     record.confidence = decision["confidence"]
     record.notes = [decision["evidence"], *record.notes[1:]]
+    if record.features.get("stage_errors"):
+        record.notes[0] = "；".join(record.features["stage_errors"].values())
+        if record.conclusion == "未发现异常":
+            record.conclusion = "证据不足"
 
 
 def _polar_warnings(features: Dict[str, object]) -> List[str]:
@@ -660,6 +677,9 @@ def _apply_check_results(records: List[AnalysisRecord], report_path: Optional[Pa
             if status == "FAIL":
                 failures.append(column.removesuffix("(结果)"))
         record.features["check_status"] = str(values.get("总异常(结果)", "")).upper()
+        issue = values.get("主要异常项")
+        if pd.notna(issue) and str(issue).startswith(("失败：", "跳过：", "处理失败")):
+            record.features.setdefault("stage_errors", {})["check"] = str(issue)
         record.features["check_failures"] = failures
         details: Dict[str, str] = {}
         for name in failures:
@@ -853,6 +873,37 @@ def _raw_records(
                 )
             features = result["features"]
             features.update(result["metrics"])
+            if features.get("signal_windows"):
+                features["signal_criteria"] = {
+                    "rule": request.rule_file or request.analysis_type,
+                    "sampling": rule.sampling,
+                    "thresholds": rule.thresholds,
+                }
+                from health_tools.core.analysis.signal_windows import plot_window
+
+                candidates = [
+                    w
+                    for w in features["signal_windows"]
+                    if w["state"] == "static"
+                    and w["channels"]
+                    and all(c.get("dc") is not None for c in w["channels"].values())
+                ]
+                for abnormal in (True, False):
+                    selected = next((w for w in candidates if bool(w["causes"]) == abnormal), None)
+                    if selected is None:
+                        continue
+                    target = (
+                        Path(request.output_path)
+                        / "figures"
+                        / "windows"
+                        / f"{index}_{selected['start_row']}.png"
+                    )
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    try:
+                        plot_window(frame, selected, target)
+                        selected["figure"] = str(target)
+                    except (OSError, ValueError, KeyError, TypeError) as exc:
+                        selected["plot_error"] = str(exc)
             path_scene = infer_scene(path, root)
             if request.scene in {"static", "dynamic"}:
                 resolved_scene = request.scene
@@ -905,7 +956,9 @@ def _raw_records(
                 focused=name in focused,
                 conclusion="证据不足",
                 features=(
-                    {"input_status": "SKIP", "skip_reason": skip_reason} if status == "SKIP" else {}
+                    {"input_status": "SKIP", "skip_reason": skip_reason}
+                    if status == "SKIP"
+                    else {"input_status": "FAIL", "stage_errors": {"raw": f"读取或分析失败: {exc}"}}
                 ),
                 notes=[skip_reason or f"读取或分析失败: {exc}"],
             )
@@ -1035,7 +1088,7 @@ def _merge_psd(record: AnalysisRecord, psd: Dict[str, object], rule) -> None:
     record.cause = decision["cause"]
     record.conclusion = decision["conclusion"]
     record.confidence = decision["confidence"]
-    record.notes = [decision["evidence"]]
+    record.notes = [decision["evidence"], *record.notes[1:]]
 
 
 def _escalate(
@@ -1050,7 +1103,7 @@ def _escalate(
     candidates = [
         record
         for record in records
-        if record.features.get("input_status") != "SKIP"
+        if record.features.get("input_status") not in {"SKIP", "FAIL"}
         and (record.focused or record.conclusion == "证据不足")
     ]
     if not candidates:
@@ -1526,6 +1579,8 @@ def _run_hrv_analysis(request: AnalyzeRequest, context: ExecutionContext) -> Ana
         output / "hrv_summary.json",
         output / "hrv_result.xlsx",
         output / "analysis_report.pptx",
+        output / "analysis_report.xlsx",
+        output / "analysis_manifest.json",
     ]
     state = _prepare_workspace(request, output, request_key, core_outputs)
     report_fingerprint = _stage_fingerprint("report", request_key)
@@ -1571,7 +1626,9 @@ def _run_hrv_analysis(request: AnalyzeRequest, context: ExecutionContext) -> Ana
         if path is not None
     )
     detail_paths = tuple(
-        path for path in (result.csv_path, *result.figure_paths) if path is not None
+        path
+        for path in (result.csv_path, result.events_path, *result.figure_paths)
+        if path is not None
     )
     artifacts = tuple([*reports, result.summary_path, *detail_paths])
     state.complete("report", artifacts, fingerprint=report_fingerprint)
@@ -1633,6 +1690,8 @@ def run_analyze(
         output / "segment_diagnosis.csv",
         output / "analysis_report.md",
         output / "analysis_report.pptx",
+        output / "analysis_report.xlsx",
+        output / "analysis_manifest.json",
     ]
     request_key = _request_key(request, source)
     state = _prepare_workspace(request, output, request_key, core_outputs)
@@ -1667,8 +1726,14 @@ def run_analyze(
     else:
         current_input_artifacts = source_psd_files
     # 规则中的默认列变化时，旧检查和下游诊断不能复用。
+    rule_hash = file_digest(RuleLoader._resolve_rule_path(rule_name, "analysis"))
     check_fingerprint = _stage_fingerprint(
-        "check", {**request_key, "effective_columns": (request.ref_column, request.pred_column)}
+        "check",
+        {
+            **request_key,
+            "rule_hash": rule_hash,
+            "effective_columns": (request.ref_column, request.pred_column),
+        },
     )
     upstream_stages = ("discover", "check", "classify", "raw", "evaluate", "offline", "plot")
     for stage in upstream_stages:
@@ -1690,7 +1755,7 @@ def run_analyze(
             state.invalidate_from(stage)
             break
     escalated: List[Path] = []
-    diagnose_fingerprint = _stage_fingerprint("diagnose", request_key)
+    diagnose_fingerprint = _stage_fingerprint("diagnose", {**request_key, "rule_hash": rule_hash})
     diagnose_artifacts = _stage_artifact_paths(state, "diagnose")
     diagnosis_reused = False
     diagnose_reusable = bool(diagnose_artifacts) and state.can_reuse(
@@ -1806,6 +1871,8 @@ def run_analyze(
             [evaluate_path] if evaluate_path is not None else [],
             fingerprint=evaluate_fingerprint,
         )
+        if supporting_notes:
+            state.fail("evaluate", "；".join(supporting_notes))
         stage_notes.extend(supporting_notes)
         if stage_notes:
             for record in records:
@@ -1819,6 +1886,12 @@ def run_analyze(
             )
             _apply_compact_check_results(records, compact_path, rule)
         _apply_evaluate_results(records, evaluate_path, rule)
+        for record in records:
+            for message in stage_notes:
+                stage = "check" if message.startswith("数据检查") else "evaluate"
+                record.features.setdefault("stage_errors", {})[stage] = message
+            if record.features.get("stage_errors"):
+                record.warnings.extend(record.features["stage_errors"].values())
         existing_offline = request.offline_result_path
         offline_fingerprint = _stage_fingerprint("offline", request_key)
         reuse_offline_stage = (
@@ -1921,7 +1994,14 @@ def run_analyze(
             raise
         state.complete("diagnose", detail_paths, fingerprint=diagnose_fingerprint)
     reports: List[Path] = []
-    report_fingerprint = _stage_fingerprint("report", request_key)
+    report_fingerprint = _stage_fingerprint(
+        "report",
+        {
+            **request_key,
+            "ppt_layout": request.ppt_layout,
+            "ppt_template": file_digest(Path(request.ppt_template)) if request.ppt_template else "",
+        },
+    )
     report_artifacts = _stage_artifact_paths(state, "report")
     if report_artifacts and state.can_reuse("report", request_key, fingerprint=report_fingerprint):
         reports = report_artifacts
@@ -1942,34 +2022,42 @@ def run_analyze(
                     )
                 else:
                     reports.append(write_markdown(records, output / "analysis_report.md"))
+            if request.report in {"xlsx", "all"}:
+                reports.append(
+                    write_workbook(
+                        records, output / "analysis_report.xlsx", request.accuracy_thresholds
+                    )
+                )
             if request.report in {"pptx", "all"}:
-                if _custom_accuracy(request):
-                    reports.append(
-                        write_ppt(
-                            records,
-                            output / "analysis_report.pptx",
-                            request.accuracy_thresholds,
-                            request.accuracy_inclusive,
-                            include_categories=request.include_categories,
-                            focus=request.focus,
-                        )
+                reports.append(
+                    write_ppt(
+                        records,
+                        output / "analysis_report.pptx",
+                        request.accuracy_thresholds,
+                        request.accuracy_inclusive,
+                        include_categories=request.include_categories,
+                        focus=request.focus,
+                        template_path=request.ppt_template,
+                        content_layout=request.ppt_layout,
                     )
-                else:
-                    reports.append(
-                        write_ppt(
-                            records,
-                            output / "analysis_report.pptx",
-                            include_categories=request.include_categories,
-                            focus=request.focus,
-                        )
-                    )
+                )
+            for report_path in reports:
+                verify_report(report_path)
         except Exception as exc:
             state.fail("report", exc)
             raise
         state.complete("report", reports, fingerprint=report_fingerprint)
     items = tuple(
         ItemResult(
-            ItemStatus.OK if record.conclusion == "未发现异常" else ItemStatus.WARN,
+            (
+                ItemStatus.FAIL
+                if record.features.get("input_status") == "FAIL"
+                else (
+                    ItemStatus.OK
+                    if record.conclusion == "未发现异常" and not record.features.get("stage_errors")
+                    else ItemStatus.WARN
+                )
+            ),
             record.source,
             record.figure or "",
             reason=record.conclusion,
@@ -1981,7 +2069,14 @@ def run_analyze(
     artifacts = tuple(
         [*detail_paths, *reports, *(Path(record.figure) for record in records if record.figure)]
     )
-    batch = BatchResult("analyze", items, artifacts)
+    artifacts += tuple(
+        Path(window["figure"])
+        for record in records
+        for window in record.features.get("signal_windows", [])
+        if window.get("figure")
+    )
+    manifest = write_manifest(output, source, records, request, state, artifacts)
+    batch = BatchResult("analyze", items, (*artifacts, manifest))
     counts = Counter(record.conclusion for record in records)
     return AnalyzeResult(
         batch=batch,

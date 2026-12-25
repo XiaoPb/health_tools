@@ -46,7 +46,8 @@ def _evidence(features: Dict[str, Any], cause: Optional[Dict[str, Any]]) -> str:
 
 
 def diagnose(features: Dict[str, Any], rule: AnalysisRule) -> Dict[str, Any]:
-    if features.get("polar_review_required") and not features.get("reference_valid"):
+    review = features.get("polar_review_required") and not features.get("reference_valid")
+    if review and "reference_available" not in features:
         return {
             "cause": None,
             "conclusion": "证据不足",
@@ -57,6 +58,10 @@ def diagnose(features: Dict[str, Any], rule: AnalysisRule) -> Dict[str, Any]:
     causes = sorted(rule.causes, key=lambda item: int(item.get("priority", 0)), reverse=True)
     matched = None
     for cause in causes:
+        if cause.get("origin") == "reference" and (
+            features.get("reference_available") is False or review
+        ):
+            continue
         if cause.get("origin") == "algorithm" and not (
             features.get("raw_valid")
             and features.get("reference_valid")
@@ -67,6 +72,14 @@ def diagnose(features: Dict[str, Any], rule: AnalysisRule) -> Dict[str, Any]:
             matched = cause
             break
     if matched is None:
+        if features.get("reference_available") is False:
+            return dict(
+                cause=None,
+                conclusion="证据不足",
+                confidence=0.2,
+                evidence="无金标，无法判断相对参考的偏差。采集和输出证据见窗口明细。",
+                actions=[],
+            )
         if features.get("raw_valid") and features.get("reference_valid"):
             if features.get("algorithm_abnormal"):
                 return {

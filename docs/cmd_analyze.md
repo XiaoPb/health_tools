@@ -23,7 +23,9 @@ ghealth_tool analyze -i <输入CSV或结果目录> -o <输出目录> [options]
 | `--classify-rule` | 分类 YAML 规则；`categories` 中可用正则、标签和优先级 |
 | `--classify` | 分类覆盖规则 `name=regex`，可重复，优先级高于 YAML |
 | `--include-category` | PPT 额外展示指定分类记录，可重复；默认只展示 normal 中低准确度记录 |
-| `--report` | `markdown`、`pptx` 或 `all`，默认 `all` |
+| `--ppt-template` | 可选外部 PPTX 模板，依次为封面、含证据区的内容页和结束页。占位符需与原生模板匹配，仅用于常规非 HRV 报告 |
+| `--ppt-layout` | 带对象占位符的内容版式编号，从 0 起，默认 5 |
+| `--report` | `markdown`、`pptx`、`xlsx` 或 `all`，默认 `all` |
 | `--offline-version` | 离线算法版本；未指定时使用芯片默认版本 |
 | `--no-offline` | 禁止自动离线 PSD 升级 |
 | `--check-report` | 复用已有详细 check CSV；可与输入数据目录分离 |
@@ -247,3 +249,15 @@ ghealth_tool analyze -i E:/data/fail_category -o E:/reports/analysis \
 `--no-resume` 会拒绝复用已有状态，适合显式阻止断点续跑。`analysis_state.json` 记录 `discover`、`check`、`raw`、`evaluate`、`offline`、`plot`、`diagnose`、`report` 的阶段机状态，重载时运行中的阶段会回退为失败，以免把半成品当作已完成结果。
 
 `--fast-report` 的图片匹配规则是先去掉文件名前缀中的数字序号（如 `0001_`），再把 `文件相对路径` 或 `文件名` 里的 `/`、`\\` 统一替换成 `_` 进行匹配；不带 `_time` 的 PNG 视为主图，`*_time.png` 视为副图。主图或副图如果各自匹配到多张，会在清单里标记为歧义并跳过。
+
+
+## 核账与复查
+
+常规 HR、SpO2 报告使用相同的逐文件记录。`--report xlsx` 和 `all` 生成
+`analysis_report.xlsx`，含逐文件结论、准确度及窗口表。缺少有效配对时误差留空。
+`segment_diagnosis.csv` 的 kind 区分误差段和信号窗口，二者不能相加作为样本数。
+窗口的 start_row、end_row 从 0 计数，含开始、不含结束。已确认静止且波形可用时，
+每份记录各选首个异常窗和对照窗绘图。检查步骤失败的原因保存在 features.stage_errors。
+`analysis_manifest.json` 记录输入、产物哈希、规则、列、采样、分母和阶段状态。
+HRV 逐拍核对见 `hrv_events.csv`。同配置复现需显式使用 [preflight](cmd_preflight.md)。
+常规 PSD 性能比较不签发复现通过判定。

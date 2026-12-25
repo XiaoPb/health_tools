@@ -13,7 +13,7 @@ import numpy as np
 from health_tools.models.rules import HrvRule
 
 from .alignment import group_metrics, segment_align
-from .artifacts import remove_mismatched
+from .artifacts import detect_artifacts, remove_mismatched
 from .charts import (
     plot_aggregate_bars,
     plot_aligned_result,
@@ -78,6 +78,7 @@ def _trace_events(
                 lag_beats=None,
                 delay_ms=None,
                 artifact="",
+                interval_pattern="",
                 retained=False,
             )
             if not event["reason"]:
@@ -95,6 +96,10 @@ def _trace_events(
     cursor = 0
     raw_d, raw_p = [], []
     for seg, (d, p, size) in enumerate(record.align["pair_blocks"], 1):
+        # 分段识别相邻短间期，避免先将一对短间期各自标成异位。
+        pair = (device[d : d + size], polar[p : p + size])
+        _, patterns = detect_artifacts(*pair, use_residual=False, use_ectopic=False)
+        _, ectopic = detect_artifacts(*pair, use_residual=False, use_extra=False)
         delays = []
         for i in range(size):
             left, right = side_events["device"][d + i], side_events["polar"][p + i]
@@ -112,6 +117,7 @@ def _trace_events(
                     lag_beats=d - p,
                     delay_ms=delay,
                     artifact=record.kinds[cursor],
+                    interval_pattern=patterns[i] or ectopic[i],
                     retained=not bool(record.mask[cursor]),
                     reason="局部基线替换" if event["cleaned_ms"] != value else "",
                 )
@@ -125,9 +131,23 @@ def _trace_events(
                 lag_beats=d - p,
                 delay_ms=float(np.median(delays)) if delays else None,
                 delay_change_ms=delays[-1] - delays[0] if len(delays) > 1 else None,
+                anchor_pairs=len(delays),
+                raw_metrics=group_metrics(raw_d[-size:], raw_p[-size:]),
+                cleaned_metrics=group_metrics(
+                    record.aligned_device[cursor - size : cursor],
+                    record.aligned_polar[cursor - size : cursor],
+                ),
             )
         )
     record.trace["before_cleaning"] = group_metrics(raw_d, raw_p)
+    for side, events in side_events.items():
+        record.trace[side]["unpaired"] = sum(event["pair_id"] is None for event in events)
+        record.trace[side]["rejected"] = record.trace[side]["raw"] - len(events)
+    record.trace["delay_status"] = "证据不足"
+    delays = [event["delay_ms"] for event in side_events["device"] if event["delay_ms"] is not None]
+    if len(delays) > 1:
+        record.trace["delay_status"] = "固定时延" if np.ptp(delays) <= 1 else "时延变化"
+        record.trace["delay_range_ms"] = [min(delays), max(delays)]
 
 
 def process_pair(
@@ -147,6 +167,10 @@ def process_pair(
     if prealigned:
         if len(device) != len(polar):
             raise ValueError("预对齐输入两侧拍数不同")
+        step = rule.alignment.segment_beats
+        blocks = [
+            (start, start, min(step, len(device) - start)) for start in range(0, len(device), step)
+        ]
         result = dict(
             device_aligned=device,
             polar_aligned=polar,
@@ -154,8 +178,8 @@ def process_pair(
             polar_clean=polar,
             trimmed=0,
             segs=[],
-            seg_meta=[],
-            pair_blocks=[(0, 0, len(device))],
+            seg_meta=[(start, start + size, 0, size) for start, _, size in blocks],
+            pair_blocks=blocks,
         )
     else:
         result = segment_align(
@@ -168,6 +192,20 @@ def process_pair(
             mae_bad=rule.alignment.mae_bad_ms,
             lag_range=rule.alignment.lag_range,
         )
+    if prealigned:
+        for start, _, size in blocks:
+            metrics = group_metrics(device[start : start + size], polar[start : start + size])
+            result["segs"].append(
+                dict(
+                    lag=0,
+                    n=size,
+                    mae_c=metrics["mae"],
+                    mae_r=metrics["mae"],
+                    abs_dR=metrics["dR"],
+                    rmd=metrics["rmd"],
+                    rmp=metrics["rmp"],
+                )
+            )
     aligned_device = np.asarray(result["device_aligned"], dtype=float)
     aligned_polar = np.asarray(result["polar_aligned"], dtype=float)
     if len(aligned_device) == 0 or len(aligned_polar) == 0:
@@ -200,7 +238,7 @@ def process_pair(
         dR0=before["dR"],
         dR1=after["dR"],
         trimmed=int(result["trimmed"]),
-        n_segments=len(result["segs"]),
+        n_segments=len(result["pair_blocks"]),
         warnings=list(warnings or []),
         align=result,
         aligned_device=aligned_device,
@@ -215,7 +253,7 @@ def process_pair(
         criterion.label: criterion.matches(record.metric(criterion.metric))
         for criterion in rule.criteria
     }
-    record.overall_pass = all(record.criterion_pass.values())
+    record.overall_pass = bool(record.n - record.n_art) and all(record.criterion_pass.values())
     return record
 
 

@@ -354,7 +354,7 @@ def _extract_frame_rri(
         phase = None
     else:
         phase = source.phase
-    frame = _filter_by_sample_rate(
+    selected = _filter_by_sample_rate(
         frame,
         columns,
         valid_column=valid_column,
@@ -363,7 +363,9 @@ def _extract_frame_rri(
         phase=phase,
         warnings=warnings,
     )
-    values = _collect_events(frame, columns, source, events, valid_column)
+    values = _collect_events(
+        frame, columns, source, events, valid_column, active_rows=selected.index
+    )
     _warn_range(events, warnings)
     return values, warnings
 
@@ -447,6 +449,7 @@ def _collect_events(
     events: list,
     valid_column: Optional[str] = None,
     contact=None,
+    active_rows=None,
 ) -> np.ndarray:
     import pandas as pd
 
@@ -474,7 +477,9 @@ def _collect_events(
         for j, col in enumerate(columns):
             value = row[j] * units[source.interval_unit]
             reason = ""
-            if contact is not None and not contact.iloc[i]:
+            if active_rows is not None and frame.index[i] not in active_rows:
+                reason = "非发布相位"
+            elif contact is not None and not contact.iloc[i]:
                 reason = "接触中断"
             elif j >= valid:
                 reason = "无效槽"

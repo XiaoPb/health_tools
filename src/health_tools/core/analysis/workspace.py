@@ -27,11 +27,20 @@ def request_fingerprint(request: Mapping[str, object]) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
+def file_digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1048576), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 @dataclass
 class StageArtifact:
     path: str
     size: int = -1
     mtime_ns: int = -1
+    sha256: str = ""
 
     @classmethod
     def from_path(cls, path: Path) -> "StageArtifact":
@@ -40,6 +49,7 @@ class StageArtifact:
             str(path),
             stat.st_size if stat is not None else -1,
             stat.st_mtime_ns if stat is not None else -1,
+            file_digest(path) if path.is_file() else "",
         )
 
     def matches(self) -> bool:
@@ -47,7 +57,11 @@ class StageArtifact:
         if not path.exists():
             return False
         stat = path.stat()
-        return stat.st_size == self.size and stat.st_mtime_ns == self.mtime_ns
+        return (
+            stat.st_size == self.size
+            and stat.st_mtime_ns == self.mtime_ns
+            and (not path.is_file() or self.sha256 == file_digest(path))
+        )
 
 
 @dataclass
@@ -169,11 +183,8 @@ class AnalysisWorkspace:
         if fingerprint is not None and value.fingerprint != fingerprint:
             return False
         if artifacts is not None:
-            current = [StageArtifact.from_path(Path(path)) for path in artifacts]
-            if len(current) != len(value.artifacts):
-                return False
-            if sorted((item.path, item.size, item.mtime_ns) for item in current) != sorted(
-                (item.path, item.size, item.mtime_ns) for item in value.artifacts
+            if sorted(str(Path(path)) for path in artifacts) != sorted(
+                item.path for item in value.artifacts
             ):
                 return False
         return all(item.matches() for item in value.artifacts)

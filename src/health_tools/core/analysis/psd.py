@@ -98,10 +98,10 @@ def _accuracy_features(
         normalize_accuracy_thresholds(accuracy_thresholds) or DEFAULT_ACCURACY_THRESHOLDS
     )
     empty_accuracy = {
-        "mae": 0.0,
-        "max_error": 0.0,
-        "error_ratio": 0.0,
-        **{f"within_{format_accuracy_threshold(value)}": 0.0 for value in resolved_thresholds},
+        "mae": None,
+        "max_error": None,
+        "error_ratio": None,
+        **{f"within_{format_accuracy_threshold(value)}": None for value in resolved_thresholds},
         "samples": 0,
         "comparisons": {},
     }

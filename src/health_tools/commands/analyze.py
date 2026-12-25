@@ -45,7 +45,13 @@ console = Console()
 @click.option(
     "--include-category", "include_categories", multiple=True, help="报告额外展示分类，可重复"
 )
-@click.option("--report", type=click.Choice(["markdown", "pptx", "all"]), default="all")
+@click.option("--report", type=click.Choice(["markdown", "pptx", "xlsx", "all"]), default="all")
+@click.option(
+    "--ppt-template",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="外部三页 PPTX 模板",
+)
+@click.option("--ppt-layout", type=click.IntRange(min=0), default=5, help="内容版式索引，从 0 开始")
 @click.option("--offline-version", help="离线算法版本；默认使用已配置默认版本")
 @click.option("--no-offline", is_flag=True, help="禁止自动离线 PSD 升级")
 @click.option(
@@ -83,6 +89,8 @@ def analyze_cmd(
     classify: Tuple[str, ...],
     include_categories: Tuple[str, ...],
     report: str,
+    ppt_template: Optional[Path],
+    ppt_layout: int,
     offline_version: Optional[str],
     no_offline: bool,
     check_report: Optional[Path],
@@ -101,6 +109,8 @@ def analyze_cmd(
     from health_tools.commands.api_support import CliExecution, invoke_api, print_batch
 
     if fast_report:
+        if ppt_template or ppt_layout != 5:
+            raise click.UsageError("快速模式不支持外部模板和自定义版式")
         if check_report is None or not figure_dirs:
             raise click.UsageError("--fast-report 必须同时提供 --check-report 和 --figure-dir")
         from health_tools.core.analysis.reporting import write_fast_ppt
@@ -139,6 +149,8 @@ def analyze_cmd(
                     include_categories=include_categories,
                     fast_report=fast_report,
                     report=report,
+                    ppt_template=ppt_template,
+                    ppt_layout=ppt_layout,
                     offline_version=offline_version,
                     allow_offline=not no_offline,
                     check_report_path=check_report,

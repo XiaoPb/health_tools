@@ -226,8 +226,9 @@ def plot_segmented_alignment(
     )
     current = axis.get_ylim()
     axis.set_ylim(current[0], current[1] + 0.06 * (current[1] - current[0]))
+    mode = "预对齐" if record.trace.get("prealigned") else "分段对齐"
     axis.set_title(
-        f"{record.name}  分段对齐(段长{segment_beats}拍)  |  整组 MAE={mae:.2f}ms"
+        f"{record.name}  {mode}(段长{segment_beats}拍)  |  整组 MAE={mae:.2f}ms"
         f" | RMSSD dev/pol={rmd:.2f}/{rmp:.2f} | |RMSSD差|={delta:.2f}ms",
         fontsize=11,
     )

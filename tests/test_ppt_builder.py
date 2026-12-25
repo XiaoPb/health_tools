@@ -1,7 +1,5 @@
 """测试 PPT 报告生成器"""
 
-from pathlib import Path
-
 import pytest
 
 from health_tools.utils.ppt_builder import PPTBuilder, generate_metrics_report

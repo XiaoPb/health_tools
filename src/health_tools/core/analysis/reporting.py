@@ -57,6 +57,9 @@ def _column_description(records: Sequence[AnalysisRecord]) -> str:
 
 
 def _check_summary(record: AnalysisRecord) -> str:
+    errors = record.features.get("stage_errors", {})
+    if "check" in errors:
+        return str(errors["check"])
     missing = record.features.get("missing_columns")
     if missing:
         return "缺少配对列：" + "、".join(missing)
@@ -357,12 +360,63 @@ def write_structured(
     with segments.open("w", newline="", encoding="utf-8-sig") as handle:
         writer = csv.DictWriter(
             handle,
-            fieldnames=["file", "start_s", "end_s", "samples", "mean_error", "max_error"],
+            fieldnames=[
+                "file",
+                "start_s",
+                "end_s",
+                "samples",
+                "mean_error",
+                "max_error",
+                "kind",
+                "start_row",
+                "end_row",
+                "start_frame",
+                "end_frame",
+                "state",
+                "orientation",
+                "primary_cause",
+                "associated",
+                "channels",
+                "motion_rms",
+                "frequency_evidence",
+                "figure",
+                "reason",
+                "sampling_hz",
+                "ir_minus_red_ms",
+                "criteria",
+                "cause_status",
+                "reference_status",
+                "reference_valid_samples",
+                "boundary_reasons",
+                "segment_id",
+                "filter",
+                "polar_review",
+                "acc_minus_ppg_ms",
+                "review",
+            ],
         )
         writer.writeheader()
         for record in records:
             for segment in record.segments:
-                writer.writerow({"file": record.file, **segment.__dict__})
+                writer.writerow({"file": record.file, "kind": "error", **segment.__dict__})
+            for window in record.features.get("signal_windows", []):
+                row = {k: window.get(k) for k in writer.fieldnames if k in window}
+                for key, value in row.items():
+                    if isinstance(value, (dict, list)):
+                        row[key] = json.dumps(value, ensure_ascii=False)
+                row.update(
+                    file=record.file,
+                    kind="signal",
+                    samples=window["end_row"] - window["start_row"],
+                    associated="|".join(window.get("causes", [])[1:]),
+                    channels=json.dumps(window["channels"], ensure_ascii=False),
+                    frequency_evidence=json.dumps(
+                        window.get("frequency_evidence"), ensure_ascii=False
+                    ),
+                    criteria=json.dumps(record.features.get("signal_criteria"), ensure_ascii=False),
+                    review="按原始行核对相邻窗口及各通道原波、滤波和运动证据",
+                )
+                writer.writerow(row)
     return [summary, detail, segments]
 
 
@@ -448,6 +502,13 @@ def write_markdown(
                 f"- 数据检查：{_check_summary(record)}",
             ]
         )
+        if "measured_scene" in record.features:
+            lines.append(
+                f"- 实测运动状态：{record.features['measured_scene']}，"
+                f"声明与实测冲突：{'是' if record.features.get('scene_conflict') else '未发现'}"
+            )
+        if record.metrics.get("samples") == 0:
+            lines.append("- 无有效配对，无法判断相对金标的误差。")
         if record.cause:
             lines.append(f"- 可能原因：{record.cause.get('title', '')}")
         if record.notes:
@@ -1303,14 +1364,23 @@ def write_ppt(
     fast_mode: bool = False,
     include_categories: Sequence[str] = (),
     focus: Sequence[str] = (),
+    template_path: Optional[Path] = None,
+    content_layout: int = 5,
 ) -> Path:
     try:
         from pptx import Presentation
         from pptx.enum.shapes import PP_PLACEHOLDER
     except ImportError as exc:
         raise RuntimeError("生成 PPT 需要安装 python-pptx") from exc
-    template = Path(files("health_tools") / "templates" / "analysis_report.pptx")
+    template = template_path or Path(files("health_tools") / "templates" / "analysis_report.pptx")
     prs = Presentation(str(template))
+    if len(prs.slides) != 3 or not 0 <= content_layout < len(prs.slide_layouts):
+        raise ValueError("模板需包含封面、内容、结束三页，并提供有效的内容版式编号")
+    layout = prs.slide_layouts[content_layout]
+    if not any(
+        shape.placeholder_format.type == PP_PLACEHOLDER.OBJECT for shape in layout.placeholders
+    ):
+        raise ValueError("所选内容版式缺少对象占位符")
     source_records = list(records)
     records = _deduplicate_records(source_records)
     cover = prs.slides[0]
@@ -1373,13 +1443,9 @@ def write_ppt(
     thresholds = _accuracy_thresholds(accuracy_thresholds)
     rows = _accuracy_rows(source_records, thresholds)
     summary_pages = [records[index : index + 10] for index in range(0, len(records), 10)] or [[]]
-    summary_slide = _add_slide_before_ending(prs, prs.slide_layouts[5])
+    summary_slide = _add_slide_before_ending(prs, layout)
     for page_index, page_records in enumerate(summary_pages):
-        slide = (
-            summary_slide
-            if page_index == 0
-            else _add_slide_before_ending(prs, prs.slide_layouts[5])
-        )
+        slide = summary_slide if page_index == 0 else _add_slide_before_ending(prs, layout)
         _populate_result_summary(
             slide,
             page_records,
@@ -1387,10 +1453,10 @@ def write_ppt(
             page_number=page_index + 1,
             page_count=len(summary_pages),
         )
-    method_slide = _add_slide_before_ending(prs, prs.slide_layouts[5])
+    method_slide = _add_slide_before_ending(prs, layout)
     _populate_method(method_slide, thresholds, source_records)
     threshold_pages = [thresholds[index : index + 3] for index in range(0, len(thresholds), 3)]
-    accuracy_slide = _add_slide_before_ending(prs, prs.slide_layouts[5])
+    accuracy_slide = _add_slide_before_ending(prs, layout)
     accuracy_content = _placeholder(accuracy_slide, PP_PLACEHOLDER.OBJECT)
     row_height = Inches(0.46)
     rows_per_page = (
@@ -1403,11 +1469,7 @@ def write_ppt(
         (row_page, threshold_page) for row_page in row_pages for threshold_page in threshold_pages
     ]
     for page_index, (page_rows, page_thresholds) in enumerate(pages):
-        slide = (
-            accuracy_slide
-            if page_index == 0
-            else _add_slide_before_ending(prs, prs.slide_layouts[5])
-        )
+        slide = accuracy_slide if page_index == 0 else _add_slide_before_ending(prs, layout)
         _populate_accuracy(
             slide,
             page_rows,
@@ -1418,7 +1480,7 @@ def write_ppt(
             unit=_error_unit(source_records),
         )
     abnormal_rows = _abnormal_rows(source_records)
-    abnormal_slide = _add_slide_before_ending(prs, prs.slide_layouts[5])
+    abnormal_slide = _add_slide_before_ending(prs, layout)
     abnormal_content = _placeholder(abnormal_slide, PP_PLACEHOLDER.OBJECT)
     abnormal_row_height = Inches(0.38)
     abnormal_per_page = (
@@ -1431,11 +1493,7 @@ def write_ppt(
         for index in range(0, len(abnormal_rows), abnormal_per_page)
     ] or [[]]
     for page_index, page_rows in enumerate(abnormal_pages):
-        slide = (
-            abnormal_slide
-            if page_index == 0
-            else _add_slide_before_ending(prs, prs.slide_layouts[5])
-        )
+        slide = abnormal_slide if page_index == 0 else _add_slide_before_ending(prs, layout)
         _populate_abnormal(slide, page_rows, page_index + 1, len(abnormal_pages))
     detail_records = _detail_records(
         records,
@@ -1463,6 +1521,8 @@ def write_ppt(
             f"置信度：{record.confidence:.0%}",
             f"关键证据：{evidence}",
         ]
+        if record.features.get("scene_conflict"):
+            body_lines.append("实测运动状态与声明冲突，请核对窗口明细。")
         if actions:
             body_lines.append(f"建议：{'；'.join(actions)}")
         check_metrics = record.features.get("check_channel_metrics", {})

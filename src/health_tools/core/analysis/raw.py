@@ -340,7 +340,8 @@ def analyze_raw_file(
             ),
             "error_ratio": None,
         }
-    missing_ratio = float(frame.isna().mean().mean()) if not frame.empty else 1.0
+    acquisition = frame.drop(columns=[name for name in (ref_name, pred_name) if name in frame])
+    missing_ratio = float(acquisition.isna().mean().mean()) if not acquisition.empty else 1.0
     data_complete = not frame.empty and missing_ratio <= float(
         rule.thresholds.get("missing_ratio", 0.01)
     )
@@ -359,11 +360,14 @@ def analyze_raw_file(
     pi_units: Dict[str, str] = {}
     full_scale = float((chip_rule.chip_info if chip_rule else {}).get("adc_full_scale", 0) or 0)
     adc_offset = float((chip_rule.chip_info if chip_rule else {}).get("adc_offset", 0) or 0)
-    observed_ppg = [
-        str(c)
-        for c in frame.columns
-        if any(re.match(pattern, str(c), re.IGNORECASE) for pattern in ppg_patterns)
-    ]
+    # 芯片完整表头可能含数十个全零预留通道。显式映射仍须检查平线。
+    observed_ppg = list(ppg_columns)
+    if not chip_rule:
+        observed_ppg = [
+            str(c)
+            for c in frame.columns
+            if any(re.match(pattern, str(c), re.IGNORECASE) for pattern in ppg_patterns)
+        ]
     for role in ("green", "red", "ir"):
         name = columns.get(role)
         if name and name in frame.columns and name not in observed_ppg:
@@ -552,7 +556,26 @@ def analyze_raw_file(
             if valid:
                 window["reference_status"] = "available"
             if valid < end - start:
-                window["causes"].append("reference_gap")
+                window["reference_gap"] = True
+        if analysis_type == "hr" and ref is not None and rate and reference_mask is not None:
+            review = []
+            samples = max(1, round(rate))
+            for pos in range(start, end, samples):
+                stop = min(pos + samples, end)
+                a, b = max(pos - prepared.start, 0), max(stop - prepared.start, 0)
+                excluded = stop - pos - int(reference_mask[a:b].sum())
+                if excluded:
+                    second = window["start_s"] + (pos - start) / rate
+                    review.append(
+                        dict(
+                            start_s=second,
+                            end_s=second + (stop - pos) / rate,
+                            start_row=pos,
+                            end_row=stop,
+                            excluded_samples=excluded,
+                        )
+                    )
+            window["polar_review"] = review
         if pred is not None and start == 0 and rate and len(pred) > round(rate):
             first = pred.iloc[: round(rate)]
             next_values = pred.iloc[round(rate) : round(2 * rate)]
@@ -573,8 +596,28 @@ def analyze_raw_file(
             )
             for name in window["causes"]
         }
+    coverage: Dict[str, list] = {}
+    for window in windows:
+        if window.get("reference_gap"):
+            coverage.setdefault("reference_gap", []).append(
+                dict(
+                    start_row=window["start_row"],
+                    end_row=window["end_row"],
+                    status="missing_evidence",
+                )
+            )
+        for name in window["causes"]:
+            coverage.setdefault(name, []).append(
+                dict(
+                    start_row=window["start_row"],
+                    end_row=window["end_row"],
+                    status=window["cause_status"][name],
+                )
+            )
     features: Dict[str, Any] = {
+        "cause_coverage": coverage,
         "data_complete": data_complete,
+        "reference_available": ref_active,
         "ref_column": ref_name,
         "pred_column": pred_name,
         "missing_columns": [
