@@ -36,8 +36,9 @@ def _dp_seg_align(
     lag_range: int = DEFAULT_LAG_RANGE,
     min_seg: int = MIN_SEGMENT_BEATS,
 ) -> Tuple[List[Tuple[int, int]], Optional[List[int]]]:
-    n = len(device)
+    n = min(len(device), len(polar))
     segments = [(start, min(n, start + segment_beats)) for start in range(0, n, segment_beats)]
+    segments = [(start, end) for start, end in segments if end - start >= min_seg]
     count = len(segments)
     if count == 0:
         return segments, None
@@ -50,7 +51,7 @@ def _dp_seg_align(
         for lag_index in range(lag_count):
             lag = int(lags[lag_index])
             device_start, device_end = start + lag, end + lag
-            if device_start < 0 or device_end > n:
+            if device_start < 0 or device_end > len(device):
                 continue
             current = device[device_start:device_end]
             reference = polar[start:end]
@@ -135,11 +136,15 @@ def segment_align(
             "polar_clean": polar_clean,
         }
 
+    pairs = []
     aligned_device: List[np.ndarray] = []
     aligned_polar: List[np.ndarray] = []
     rows: List[Dict[str, float]] = []
+    previous_end = 0
     for (start, end), lag in zip(segments, lags):
         device_start, device_end = start + lag, end + lag
+        device_start = max(previous_end, device_start)
+        start = device_start - lag
         if device_start < 0 or device_end > len(device_clean):
             continue
         current_device = device_clean[device_start:device_end]
@@ -163,6 +168,8 @@ def segment_align(
                 "rmp": rmssd(current_polar),
             }
         )
+        previous_end = device_end
+        pairs.append((device_start, start, len(current_device)))
         aligned_device.append(current_device)
         aligned_polar.append(current_polar)
 
@@ -181,6 +188,7 @@ def segment_align(
         while high - 1 >= low and (high - 1) in bad_set:
             high -= 1
         trimmed = len(rows) - (high - low)
+        pairs = pairs[low:high]
         rows = rows[low:high]
         aligned_device = aligned_device[low:high]
         aligned_polar = aligned_polar[low:high]
@@ -196,6 +204,7 @@ def segment_align(
         "device_aligned": (np.concatenate(aligned_device) if aligned_device else empty),
         "polar_aligned": (np.concatenate(aligned_polar) if aligned_polar else empty),
         "segs": rows,
+        "pair_blocks": pairs,
         "seg_meta": seg_meta,
         "trimmed": trimmed,
         "device_clean": device_clean,

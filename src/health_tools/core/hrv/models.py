@@ -47,6 +47,9 @@ class HrvRecord:
     mask: Any = field(default=None, repr=False)
     kinds: List[str] = field(default_factory=list, repr=False)
 
+    events: List[dict] = field(default_factory=list, repr=False)
+    trace: Dict[str, Any] = field(default_factory=dict)
+
     @property
     def conclusion(self) -> str:
         return "达标" if self.overall_pass else "未达标"
@@ -83,6 +86,7 @@ class HrvRecord:
             "polar_source": self.polar_source,
             "n": self.n,
             "n_art": self.n_art,
+            "trace": self.trace,
             "mae0": self.mae0,
             "mae1": self.mae1,
             "rmd0": self.rmd0,

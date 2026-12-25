@@ -408,6 +408,11 @@ class RuleLoader:
                 rri_column=_optional_str(data.get("rri_column"), f"{path}.rri_column"),
                 contact_column=_optional_str(data.get("contact_column"), f"{path}.contact_column"),
                 contact_values=_str_list(data.get("contact_values"), f"{path}.contact_values"),
+                interval_unit=data.get("interval_unit", "ms"),
+                timestamp_column=_optional_str(
+                    data.get("timestamp_column"), f"{path}.timestamp_column"
+                ),
+                timestamp_unit=data.get("timestamp_unit", "ms"),
                 rr_min_ms=cast(
                     float,
                     _optional_float(
@@ -493,6 +498,15 @@ class RuleLoader:
                 path_regex=path_regex,
                 name_group=name_group,
                 category_group=_optional_str(data.get("category_group"), "inputs.category_group"),
+                device_unit=data.get("device_unit", "ms"),
+                polar_unit=data.get("polar_unit", "ms"),
+                device_timestamp=_optional_str(
+                    data.get("device_timestamp"), "inputs.device_timestamp"
+                ),
+                polar_timestamp=_optional_str(
+                    data.get("polar_timestamp"), "inputs.polar_timestamp"
+                ),
+                timestamp_unit=data.get("timestamp_unit", "ms"),
                 device_column=_optional_str(
                     data.get("device_column"), "inputs.device_column", default="device"
                 )

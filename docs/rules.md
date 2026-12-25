@@ -930,9 +930,34 @@ causes:
 
 ### sampling 字段
 
+连续段内按 `sampling.window_seconds`（默认 8 秒）分窗。帧计数回绕需声明
+`frame_modulus`，步长用 `frame_step`（默认 1）。`timestamp_unit` 可设为
+`s`、`ms`、`us`。以下配置仅适用于三轴以 g 为单位、量程为 ±4 g 且同步采样的设备。
+
+```yaml
+sampling:
+  sample_rate: 25
+  timestamp_unit: ms
+  acc_unit: g
+  acc_range_g: 4
+  acc_synchronous: true
+  acc_normal_axis: [0, 0, 1]
+  window_seconds: 8
+```
+
+也可用 `acc_timestamp` 声明同单位的独立三轴时间列，并配置 `acc_delay_ms`
+（ACC 减 PPG）和 `acc_tolerance_ms`。三轴单位支持 `g`、`mg`、`m/s2`。
+缺少量程、单位或同步依据时，实测场景为未知。可用 `acc_sample_rate` 声明三轴采样率，
+用 `acc_freeze_seconds` 设置冻结持续时间（默认 2 秒）。姿态角以三轴均值和正常方向的
+夹角计算，`thresholds.orientation_deg` 默认 30 度。未标定正常方向时姿态未知。
+在 `columns` 中可声明 `green`、`red`、`ir` 和 `valid_flag`。分窗原波与滤波
+结果使用 0.5–4 Hz 四阶零相位 Butterworth，舍弃两端各 1 秒。PI 为滤波信号标准差
+除以去偏置后的直流中位数绝对值，按百分比报告。未知场景的 PI 仅供观察。
+
+
 | 字段 | 类型 | 说明 |
 |---|---|---|
-| `sample_rate` | int | 默认采样率；`--sample-rate` 优先，其次从时间戳推导 |
+| `sample_rate` | int | 采样率；`--sample-rate` 优先，未配置时从时间戳推导 |
 | `infer_timestamp_unit` | string | 保留字段，当前未读取；时间戳单位由代码按量级自动推断 |
 
 ### offline 字段
@@ -1152,6 +1177,16 @@ polar:
 | `ppt` | true | 生成 `analysis_report.pptx`，复用现有模板 |
 | `charts` | true | 生成 `figures/hrv/` 下的对齐、剔除和汇总图 |
 
+预对齐输入可在 `inputs` 中声明 `device_unit`、`polar_unit`（`ms` 或 `s`），
+以及 `device_timestamp`、`polar_timestamp` 和 `timestamp_unit`（`ms`、`s`、`us`）。
+独立来源在每侧声明 `interval_unit`、`timestamp_column` 和 `timestamp_unit`。
+单位默认毫秒。预对齐保留同一行的对应关系，有一侧无效时同步排除该行。
+延迟为设备减参考，只有两侧时间锚点均有效时才计算。
+
+`hrv_events.csv` 记录原始行号（数据区从 1 开始）、列名、间期、单位、时间锚点、
+清洗原因、配对编号、对侧事件编号、段号、拍偏移、时延、伪影与保留状态。
+同一时间锚点、列名和间期重复出现标记为重复上报。仅凭长短间期只能提示疑似漏拍或多拍。
+`hrv_summary.json` 中的 `trace` 分列记录原始数、有效数、插值数、配对数和保留数。
 HRV 输出还包括 `hrv_summary.json` 和 `hrv_summary.csv`。`--report markdown` 时只生成 Markdown，不生成 PPT。
 
 ## 验证能力与限制

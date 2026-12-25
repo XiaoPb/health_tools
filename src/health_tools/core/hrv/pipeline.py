@@ -33,10 +33,101 @@ class HrvRunResult:
     summary: HrvSummary
     summary_path: Path
     csv_path: Path
+    events_path: Optional[Path] = None
     xlsx_path: Optional[Path] = None
     ppt_path: Optional[Path] = None
     markdown_path: Optional[Path] = None
     figure_paths: List[Path] = field(default_factory=list)
+
+
+def _trace_events(
+    record: HrvRecord,
+    device: Sequence[float],
+    polar: Sequence[float],
+    source_events: Optional[dict],
+    prealigned: bool,
+) -> None:
+    """保留未配对、插值、剔除和保留拍，配对 ID 在同一记录内唯一。"""
+    side_events = {}
+    record.trace = dict(
+        prealigned=prealigned,
+        ppg="未提供",
+        acc="未提供",
+        paired=record.n,
+        retained=record.n - record.n_art,
+        segments=[],
+    )
+    for side, values in (("device", device), ("polar", polar)):
+        cleaned = record.align[side + "_clean"]
+        events = (source_events or {}).get(side)
+        if events is None:
+            events = [
+                dict(row=i + 1, column=side, raw=value, unit="ms", anchor_ms=None, reason="")
+                for i, value in enumerate(values)
+            ]
+        selected = []
+        for index, event in enumerate(events):
+            event.update(
+                record=record.name,
+                side=side,
+                event_id=index + 1,
+                cleaned_ms=None,
+                pair_id=None,
+                partner_id=None,
+                segment=None,
+                lag_beats=None,
+                delay_ms=None,
+                artifact="",
+                retained=False,
+            )
+            if not event["reason"]:
+                position = len(selected)
+                event["cleaned_ms"] = cleaned[position]
+                event["reason"] = "未配对"
+                selected.append(event)
+        record.events.extend(events)
+        side_events[side] = selected
+        record.trace[side] = dict(
+            raw=len(events),
+            accepted=len(selected),
+            interpolated=int(np.sum(np.asarray(values) != cleaned)),
+        )
+    cursor = 0
+    raw_d, raw_p = [], []
+    for seg, (d, p, size) in enumerate(record.align["pair_blocks"], 1):
+        delays = []
+        for i in range(size):
+            left, right = side_events["device"][d + i], side_events["polar"][p + i]
+            raw_d.append(device[d + i])
+            raw_p.append(polar[p + i])
+            delay = None
+            if left["anchor_ms"] is not None and right["anchor_ms"] is not None:
+                delay = left["anchor_ms"] - right["anchor_ms"]
+                delays.append(delay)
+            for event, partner, value in ((left, right, raw_d[-1]), (right, left, raw_p[-1])):
+                event.update(
+                    pair_id=cursor + 1,
+                    partner_id=partner["event_id"],
+                    segment=seg,
+                    lag_beats=d - p,
+                    delay_ms=delay,
+                    artifact=record.kinds[cursor],
+                    retained=not bool(record.mask[cursor]),
+                    reason="局部基线替换" if event["cleaned_ms"] != value else "",
+                )
+            cursor += 1
+        record.trace["segments"].append(
+            dict(
+                segment=seg,
+                device_start=d + 1,
+                polar_start=p + 1,
+                count=size,
+                lag_beats=d - p,
+                delay_ms=float(np.median(delays)) if delays else None,
+                delay_change_ms=delays[-1] - delays[0] if len(delays) > 1 else None,
+            )
+        )
+    record.trace["before_cleaning"] = group_metrics(raw_d, raw_p)
 
 
 def process_pair(
@@ -49,18 +140,34 @@ def process_pair(
     device_source: str = "",
     polar_source: str = "",
     warnings: Optional[Sequence[str]] = None,
+    prealigned: bool = False,
+    source_events: Optional[dict] = None,
 ) -> HrvRecord:
     """处理一条 Device/Polar 配对，返回对齐与达标结果。"""
-    result = segment_align(
-        device,
-        polar,
-        segment_beats=rule.alignment.segment_beats,
-        lam=rule.alignment.continuity_penalty,
-        clean=rule.alignment.clean,
-        trim=rule.alignment.trim,
-        mae_bad=rule.alignment.mae_bad_ms,
-        lag_range=rule.alignment.lag_range,
-    )
+    if prealigned:
+        if len(device) != len(polar):
+            raise ValueError("预对齐输入两侧拍数不同")
+        result = dict(
+            device_aligned=device,
+            polar_aligned=polar,
+            device_clean=device,
+            polar_clean=polar,
+            trimmed=0,
+            segs=[],
+            seg_meta=[],
+            pair_blocks=[(0, 0, len(device))],
+        )
+    else:
+        result = segment_align(
+            device,
+            polar,
+            segment_beats=rule.alignment.segment_beats,
+            lam=rule.alignment.continuity_penalty,
+            clean=rule.alignment.clean,
+            trim=rule.alignment.trim,
+            mae_bad=rule.alignment.mae_bad_ms,
+            lag_range=rule.alignment.lag_range,
+        )
     aligned_device = np.asarray(result["device_aligned"], dtype=float)
     aligned_polar = np.asarray(result["polar_aligned"], dtype=float)
     if len(aligned_device) == 0 or len(aligned_polar) == 0:
@@ -103,6 +210,7 @@ def process_pair(
         mask=removed["mask"],
         kinds=removed["kinds"],
     )
+    _trace_events(record, device, polar, source_events, prealigned)
     record.criterion_pass = {
         criterion.label: criterion.matches(record.metric(criterion.metric))
         for criterion in rule.criteria
@@ -131,7 +239,8 @@ def run_hrv_analysis(
         if progress:
             progress(f"分析 {item.name}", index - 1, total)
         try:
-            device, polar, warnings = load_pair_sequences(item)
+            source_events: dict = {}
+            device, polar, warnings = load_pair_sequences(item, source_events)
             record = process_pair(
                 item.name,
                 item.category,
@@ -141,6 +250,8 @@ def run_hrv_analysis(
                 device_source=item.device_label,
                 polar_source=item.polar_label,
                 warnings=warnings,
+                prealigned=item.prealigned_path is not None,
+                source_events=source_events,
             )
             records.append(record)
         except Exception as exc:  # 单条记录失败不阻断其余记录
@@ -168,6 +279,12 @@ def run_hrv_analysis(
     )
     csv_path = output / "hrv_summary.csv"
     _write_summary_csv(summary, csv_path)
+    events_path = output / "hrv_events.csv"
+    with events_path.open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(records[0].events[0]))
+        writer.writeheader()
+        for record in records:
+            writer.writerows(record.events)
     xlsx_path: Optional[Path] = None
     ppt_path: Optional[Path] = None
     markdown_path: Optional[Path] = None
@@ -188,6 +305,7 @@ def run_hrv_analysis(
         summary=summary,
         summary_path=summary_path,
         csv_path=csv_path,
+        events_path=events_path,
         xlsx_path=xlsx_path,
         ppt_path=ppt_path,
         markdown_path=markdown_path,

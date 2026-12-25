@@ -272,6 +272,9 @@ class HrvSourceRule:
     rri_column: Optional[str] = None
     contact_column: Optional[str] = None
     contact_values: List[str] = field(default_factory=list)
+    interval_unit: str = "ms"
+    timestamp_column: Optional[str] = None
+    timestamp_unit: str = "ms"
     rr_min_ms: float = 300.0
     rr_max_ms: float = 2000.0
     delimiter: Optional[str] = None
@@ -280,6 +283,8 @@ class HrvSourceRule:
     data_start_row: Optional[int] = None
 
     def __post_init__(self) -> None:
+        if self.interval_unit not in {"s", "ms"} or self.timestamp_unit not in {"s", "ms", "us"}:
+            raise ValueError("HRV 间期或时间戳单位无效")
         self.rri_columns = expand_columns(self.rri_columns)
         self.columns = expand_columns(self.columns)
         if self.path_regex:
@@ -297,6 +302,11 @@ class HrvInputsRule:
     name_group: str = "name"
     category_group: Optional[str] = None
     pair_key: str = "name"
+    device_unit: str = "ms"
+    polar_unit: str = "ms"
+    device_timestamp: Optional[str] = None
+    polar_timestamp: Optional[str] = None
+    timestamp_unit: str = "ms"
     device_column: str = "device"
     polar_column: str = "polar_raw"
     polar_base_column: str = "polar_base"
@@ -305,6 +315,12 @@ class HrvInputsRule:
     polar: List[HrvSourceRule] = field(default_factory=list)
 
     def __post_init__(self) -> None:
+        if (
+            self.device_unit not in {"s", "ms"}
+            or self.polar_unit not in {"s", "ms"}
+            or self.timestamp_unit not in {"s", "ms", "us"}
+        ):
+            raise ValueError("HRV 间期或时间戳单位无效")
         if self.path_regex:
             self._compiled_path_regex = re.compile(self.path_regex)
 

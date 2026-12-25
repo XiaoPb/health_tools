@@ -16,7 +16,8 @@ from health_tools.core.analysis.hr_diagnostics import (
     detect_ipd_periodic_drift,
 )
 from health_tools.core.analysis.reference import analyze_reference
-from health_tools.core.ppg_analysis import compute_pi, prepare_signal, resolve_acc_columns
+from health_tools.core.analysis.signal_windows import analyze_windows
+from health_tools.core.ppg_analysis import resolve_acc_columns
 from health_tools.models.rules import AnalysisRule, ChipRule
 from health_tools.rules.loader import RuleLoader
 from health_tools.utils.csv_handler import CSVHandler
@@ -92,7 +93,7 @@ def infer_activity(
         return "interval"
     if hr_range >= 15 and start_end <= -10:
         return "recovery"
-    if observed.get("motion_rms", 0) >= 0.3:
+    if observed.get("motion_rms") is None or observed["motion_rms"] >= 0.3:
         return "other"
     return "rest"
 
@@ -166,7 +167,7 @@ def _error_segments(
     threshold: float,
     reference_mask: Optional[np.ndarray] = None,
     time_axis: Optional[np.ndarray] = None,
-) -> Tuple[List[dict], Dict[str, float]]:
+) -> Tuple[List[dict], Dict[str, Any]]:
     valid = np.isfinite(ref) & np.isfinite(pred) & (ref > 0)
     if reference_mask is not None:
         valid = valid & pd.Series(reference_mask, index=ref.index)
@@ -174,7 +175,7 @@ def _error_segments(
     values = error.dropna().to_numpy(dtype=float)
     if len(values) == 0:
         return [], {
-            "error_ratio": 0.0,
+            "error_ratio": None,
         }
     mask = error.fillna(0).to_numpy() > threshold
     segments: List[dict] = []
@@ -237,9 +238,9 @@ def _accuracy_metrics(
     if not metrics.get("samples"):
         return {
             "samples": 0,
-            "mae": 0.0,
-            "max_error": 0.0,
-            **{f"within_{format_accuracy_threshold(value)}": 0.0 for value in resolved_thresholds},
+            "mae": None,
+            "max_error": None,
+            **{f"within_{format_accuracy_threshold(value)}": None for value in resolved_thresholds},
         }
     finite = np.isfinite(ref) & np.isfinite(pred)
     metrics["max_error"] = round(float(np.max(np.abs(ref[finite] - pred[finite]))), 2)
@@ -270,12 +271,16 @@ def analyze_raw_file(
     timestamp_name = timestamp_column or columns.get("timestamp")
     ref = _numeric(frame, ref_name)
     pred = _numeric(frame, pred_name)
-    rate = sample_rate or _infer_sample_rate(frame, timestamp_name)
-    rate = rate or float(rule.sampling.get("sample_rate", 0) or 0)
+    rate = (
+        sample_rate or rule.sampling.get("sample_rate") or _infer_sample_rate(frame, timestamp_name)
+    )
+    rate = float(rate or 0)
+    if not np.isfinite(rate) or rate < 0:
+        raise ValueError("采样率无效")
     ppg_patterns = columns.get("ppg_patterns", [r"^Ipd\d+$", r"^CH\d+$"])
     ppg_columns = _active_columns(frame, ppg_patterns)
     acc_columns = list(columns.get("acc", []))
-    if not all(column in frame.columns for column in acc_columns):
+    if not acc_columns or not all(column in frame.columns for column in acc_columns):
         acc_columns = resolve_acc_columns(frame, chip_rule.acc_columns if chip_rule else None)
     threshold = float(rule.thresholds.get("error", 10 if analysis_type == "hr" else 3))
     accuracy_columns = {}
@@ -333,7 +338,7 @@ def analyze_raw_file(
                 accuracy_thresholds,
                 accuracy_inclusive,
             ),
-            "error_ratio": 0.0,
+            "error_ratio": None,
         }
     missing_ratio = float(frame.isna().mean().mean()) if not frame.empty else 1.0
     data_complete = not frame.empty and missing_ratio <= float(
@@ -343,13 +348,6 @@ def analyze_raw_file(
     if timestamp is not None:
         data_complete = data_complete and bool(timestamp.diff().dropna().ge(0).all())
     frame_name = (chip_rule.frame_column if chip_rule else "") or "FRAME_ID"
-    frame_ids = _numeric(frame, frame_name)
-    if frame_ids is not None and len(frame_ids.dropna()) > 1:
-        frame_diff = frame_ids.diff().dropna()
-        valid_step = frame_diff.eq(1) | frame_diff.eq(-255)
-        data_complete = data_complete and bool(
-            (1.0 - float(valid_step.mean())) <= float(rule.thresholds.get("missing_ratio", 0.01))
-        )
     signal_saturated = False
     signal_flat = False
     baseline_drift = False
@@ -361,7 +359,16 @@ def analyze_raw_file(
     pi_units: Dict[str, str] = {}
     full_scale = float((chip_rule.chip_info if chip_rule else {}).get("adc_full_scale", 0) or 0)
     adc_offset = float((chip_rule.chip_info if chip_rule else {}).get("adc_offset", 0) or 0)
-    for column in ppg_columns:
+    observed_ppg = [
+        str(c)
+        for c in frame.columns
+        if any(re.match(pattern, str(c), re.IGNORECASE) for pattern in ppg_patterns)
+    ]
+    for role in ("green", "red", "ir"):
+        name = columns.get(role)
+        if name and name in frame.columns and name not in observed_ppg:
+            observed_ppg.append(name)
+    for column in observed_ppg:
         values = _numeric(frame, column)
         if values is None:
             continue
@@ -397,34 +404,39 @@ def analyze_raw_file(
                 float(np.mean(numeric[: max(1, len(numeric) // 10)]))
                 - float(np.mean(numeric[-max(1, len(numeric) // 10) :]))
             ) / span > float(rule.thresholds.get("baseline_drift_ratio", 0.5))
-            if scene_override != "dynamic":
-                try:
-                    is_ipd = column.lower().startswith("ipd")
-                    pi_input = numeric if is_ipd else numeric - adc_offset
-                    pi_units[column] = "pA" if is_ipd else "adc_lsb"
-                    ac = prepare_signal(pi_input)
-                    pi = compute_pi(pi_input, ac - np.mean(ac), rate or 25.0).dropna()
-                    if not pi.empty:
-                        pi_by_channel[column] = float(pi.median())
-                except Exception:
-                    pass
-    motion = 0.0
-    if len(acc_columns) == 3:
-        acc = (
-            frame[acc_columns].apply(pd.to_numeric, errors="coerce").dropna().to_numpy(dtype=float)
-        )
-        if len(acc):
-            magnitude = np.sqrt(np.square(acc).sum(axis=1))
-            baseline = float(np.median(magnitude)) or 1.0
-            motion = float(np.std(magnitude) / baseline)
-    scene = scene_override
-    if scene == "auto":
-        scene = "dynamic" if motion >= float(rule.thresholds.get("motion_rms", 0.1)) else "static"
-    motion_excessive = analysis_type == "spo2" and (
-        scene == "dynamic" or motion >= float(rule.thresholds.get("motion_rms", 0.1))
+    signal = analyze_windows(
+        frame,
+        rule,
+        rate,
+        acc_columns,
+        observed_ppg,
+        frame_name,
+        timestamp_name,
+        full_scale,
+        adc_offset,
+        scene_override,
     )
-    if scene == "dynamic":
-        pi_by_channel = {}
+    windows = signal["signal_windows"]
+    data_complete = data_complete and not any(w["boundary_reasons"] for w in windows)
+    motion = max((w["motion_rms"] for w in windows if w["motion_rms"] is not None), default=None)
+    scene = scene_override if scene_override != "auto" else signal["measured_scene"]
+    motion_excessive = analysis_type == "spo2" and any(
+        w["state"] in ("dynamic", "transition") for w in windows
+    )
+    for column in observed_ppg:
+        static_pi = [
+            w["channels"][column]["pi"]
+            for w in windows
+            if scene_override != "dynamic"
+            and w["state"] in ("static", "unknown")
+            and w["channels"][column]["status"] == "observation"
+            and w["channels"][column]["pi"] is not None
+        ]
+        if static_pi:
+            pi_by_channel[column] = float(np.median(static_pi))
+            pi_units[column] = "pA" if column.lower().startswith("ipd") else "adc_lsb"
+    signal_saturated |= any("clipped" in w["causes"] for w in windows)
+    signal_flat |= any("flat" in w["causes"] for w in windows)
     pi_values = list(pi_by_channel.values())
     pi_value = (
         min(pi_values)
@@ -504,14 +516,14 @@ def analyze_raw_file(
     if len(ppg_columns) >= 2:
         left = _numeric(frame, ppg_columns[0])
         right = _numeric(frame, ppg_columns[1])
-        if left is not None and right is not None:
+        if left is not None and right is not None and left.nunique() > 1 and right.nunique() > 1:
             channel_inconsistent = bool(
                 left.corr(right) < float(rule.thresholds.get("channel_correlation", 0.3))
             )
     channel_dropout = channel_inconsistent or near_zero_ratio >= float(
         rule.thresholds.get("near_limit_ratio", 0.05)
     )
-    pulse_compressed = bool(
+    pulse_compressed = bool(observed_ppg) and bool(
         pulse_amplitude <= float(rule.thresholds.get("pulse_amplitude_low", 1.0))
         or (dc_level_ratio > 0 and pulse_amplitude / max(full_scale, 1.0) < 0.01)
     )
@@ -528,6 +540,39 @@ def analyze_raw_file(
                 np.sum(signs[1:] != signs[:-1]) if len(signs) > 1 else 0
             )
     activity = infer_activity(path, activity_override, activity_facts)
+    if activity_override == "auto" and activity == "rest" and signal["measured_scene"] != "static":
+        activity = "other"
+    for window in windows:
+        start, end = window["start_row"], window["end_row"]
+        window["reference_status"] = "missing" if ref is None else "insufficient"
+        if reference_mask is not None:
+            lo, hi = max(start - prepared.start, 0), max(end - prepared.start, 0)
+            valid = int(reference_mask[lo:hi].sum())
+            window["reference_valid_samples"] = valid
+            if valid:
+                window["reference_status"] = "available"
+            if valid < end - start:
+                window["causes"].append("reference_gap")
+        if pred is not None and start == 0 and rate and len(pred) > round(rate):
+            first = pred.iloc[: round(rate)]
+            next_values = pred.iloc[round(rate) : round(2 * rate)]
+            if (
+                first.nunique() == 1
+                and first.iloc[0] > 0
+                and not next_values.empty
+                and abs(first.iloc[0] - next_values.median()) > threshold
+            ):
+                window["causes"].append("suspected_startup_residual")
+        if window["causes"] and not window["primary_cause"]:
+            window["primary_cause"] = window["causes"][0]
+        window["cause_status"] = {
+            name: (
+                "confirmed"
+                if name in ("flat", "clipped", "motion", "orientation_deviation")
+                else "suspected"
+            )
+            for name in window["causes"]
+        }
     features: Dict[str, Any] = {
         "data_complete": data_complete,
         "ref_column": ref_name,
@@ -561,12 +606,14 @@ def analyze_raw_file(
         "recovery_lag": recovery_lag,
         "output_plateau": output_plateau,
         "pi": pi_value,
+        "pi_scope": "static" if signal["measured_scene"] == "static" else "ppg_observation",
         "pi_min": min(pi_values) if pi_values else None,
         "pi_by_channel": pi_by_channel,
         "pi_units": pi_units,
         "pi_low": bool(
             pi_value is not None and pi_value < float(rule.thresholds.get("pi_low", 0.5))
         ),
+        **signal,
         "motion_rms": motion,
         "motion_excessive": motion_excessive,
         "scene": scene,

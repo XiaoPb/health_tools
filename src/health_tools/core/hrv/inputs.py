@@ -34,6 +34,7 @@ class HrvPairInput:
     polar_path: Optional[Path] = None
     device: Optional[HrvSourceRule] = None
     polar: Optional[HrvSourceRule] = None
+    prealigned_rule: Optional[HrvInputsRule] = None
     device_column: str = "device"
     polar_column: str = "polar_raw"
     polar_base_column: str = "polar_base"
@@ -90,6 +91,7 @@ def _discover_prealigned(
                 name=name,
                 category=_category(match, inputs, name),
                 prealigned_path=path,
+                prealigned_rule=inputs,
                 device_column=inputs.device_column,
                 polar_column=inputs.polar_column,
                 polar_base_column=inputs.polar_base_column,
@@ -176,17 +178,25 @@ def _natural_key(value: str):
     return parts
 
 
-def load_pair_sequences(record: HrvPairInput) -> Tuple[np.ndarray, np.ndarray, List[str]]:
+def load_pair_sequences(
+    record: HrvPairInput, events: Optional[dict] = None
+) -> Tuple[np.ndarray, np.ndarray, List[str]]:
     """读取一条记录的 Device/Polar RRI 序列。"""
     warnings: List[str] = []
+    if events is None:
+        events = {}
     if record.prealigned_path is not None:
-        device, polar, read_warnings = _read_prealigned(record)
+        device, polar, read_warnings = _read_prealigned(record, events)
         warnings.extend(read_warnings)
     else:
         assert record.device is not None and record.polar is not None
         assert record.device_path is not None and record.polar_path is not None
-        device, device_warnings = _read_source(record.device_path, record.device)
-        polar, polar_warnings = _read_source(record.polar_path, record.polar)
+        device, device_warnings = _read_source(
+            record.device_path, record.device, events.setdefault("device", [])
+        )
+        polar, polar_warnings = _read_source(
+            record.polar_path, record.polar, events.setdefault("polar", [])
+        )
         warnings.extend(device_warnings)
         warnings.extend(polar_warnings)
     if len(device) < MIN_RRI_BEATS or len(polar) < MIN_RRI_BEATS:
@@ -197,7 +207,9 @@ def load_pair_sequences(record: HrvPairInput) -> Tuple[np.ndarray, np.ndarray, L
     return device, polar, warnings
 
 
-def _read_prealigned(record: HrvPairInput) -> Tuple[np.ndarray, np.ndarray, List[str]]:
+def _read_prealigned(
+    record: HrvPairInput, events: dict
+) -> Tuple[np.ndarray, np.ndarray, List[str]]:
     assert record.prealigned_path is not None
     _, frame = read_csv(record.prealigned_path)
     columns = {str(column) for column in frame.columns}
@@ -217,25 +229,48 @@ def _read_prealigned(record: HrvPairInput) -> Tuple[np.ndarray, np.ndarray, List
             f"{record.name} 的预对齐 CSV 缺少 Polar 列 '{polar_column}'；现有列: "
             + ", ".join(sorted(columns))
         )
-    device = _numeric_column(frame, record.device_column)
-    polar = _numeric_column(frame, polar_column)
+    inputs = record.prealigned_rule or HrvInputsRule()
+    device = _collect_events(
+        frame,
+        [record.device_column],
+        HrvSourceRule(
+            interval_unit=inputs.device_unit,
+            timestamp_column=inputs.device_timestamp,
+            timestamp_unit=inputs.timestamp_unit,
+        ),
+        events.setdefault("device", []),
+    )
+    polar = _collect_events(
+        frame,
+        [polar_column],
+        HrvSourceRule(
+            interval_unit=inputs.polar_unit,
+            timestamp_column=inputs.polar_timestamp,
+            timestamp_unit=inputs.timestamp_unit,
+        ),
+        events.setdefault("polar", []),
+    )
+    left, right = events["device"], events["polar"]
+    paired = np.array([not a["reason"] and not b["reason"] for a, b in zip(left, right)])
+    device = device[paired[[not event["reason"] for event in left]]]
+    polar = polar[paired[[not event["reason"] for event in right]]]
+    for a, b, valid in zip(left, right, paired):
+        if not valid:
+            a["reason"] = a["reason"] or "对侧无效"
+            b["reason"] = b["reason"] or "对侧无效"
     return device, polar, warnings
 
 
-def _numeric_column(frame, column: str) -> np.ndarray:
-    import pandas as pd
-
-    return pd.to_numeric(frame[column], errors="coerce").dropna().to_numpy(dtype=float)
-
-
-def _read_source(path: Path, source: HrvSourceRule) -> Tuple[np.ndarray, List[str]]:
+def _read_source(path: Path, source: HrvSourceRule, events: list) -> Tuple[np.ndarray, List[str]]:
     reader = _SOURCE_READERS.get(source.format)
     if reader is None:
         raise ValueError(f"不支持的 HRV 输入格式: {source.format}")
-    return reader(path, source)
+    return reader(path, source, events)
 
 
-def _read_csv_source(path: Path, source: HrvSourceRule) -> Tuple[np.ndarray, List[str]]:
+def _read_csv_source(
+    path: Path, source: HrvSourceRule, events: list
+) -> Tuple[np.ndarray, List[str]]:
     header_row = source.header_row or 1
     layout = ChipRule(
         chip="hrv-csv",
@@ -248,10 +283,12 @@ def _read_csv_source(path: Path, source: HrvSourceRule) -> Tuple[np.ndarray, Lis
         columns=[],
     )
     _, frame = read_csv(path, layout, auto_detect_encoding=source.encoding is None)
-    return _extract_frame_rri(frame, source, {})
+    return _extract_frame_rri(frame, source, {}, events)
 
 
-def _read_chip_source(path: Path, source: HrvSourceRule) -> Tuple[np.ndarray, List[str]]:
+def _read_chip_source(
+    path: Path, source: HrvSourceRule, events: list
+) -> Tuple[np.ndarray, List[str]]:
     if not source.chip:
         raise ValueError("chip 格式必须指定 chip 型号")
     chip_rule = RuleLoader.load_chip_rule(source.chip)
@@ -269,11 +306,11 @@ def _read_chip_source(path: Path, source: HrvSourceRule) -> Tuple[np.ndarray, Li
         columns=[],
     )
     _, frame = read_csv(path, layout, auto_detect_encoding=source.encoding is None)
-    return _extract_frame_rri(frame, source, config)
+    return _extract_frame_rri(frame, source, config, events)
 
 
 def _extract_frame_rri(
-    frame, source: HrvSourceRule, defaults: Dict[str, Any]
+    frame, source: HrvSourceRule, defaults: Dict[str, Any], events: list
 ) -> Tuple[np.ndarray, List[str]]:
 
     warnings: List[str] = []
@@ -326,8 +363,9 @@ def _extract_frame_rri(
         phase=phase,
         warnings=warnings,
     )
-    values = _collect_rri_values(frame, columns, valid_column)
-    return _filter_range(values, source, warnings), warnings
+    values = _collect_events(frame, columns, source, events, valid_column)
+    _warn_range(events, warnings)
+    return values, warnings
 
 
 def _filter_by_sample_rate(
@@ -402,35 +440,70 @@ def _infer_phase(
     return int(counts.most_common(1)[0][0])
 
 
-def _collect_rri_values(
-    frame, rri_columns: Sequence[str], valid_column: Optional[str]
+def _collect_events(
+    frame,
+    columns: Sequence[str],
+    source: HrvSourceRule,
+    events: list,
+    valid_column: Optional[str] = None,
+    contact=None,
 ) -> np.ndarray:
     import pandas as pd
 
-    series = {
-        column: pd.to_numeric(frame[column], errors="coerce").to_numpy(dtype=float)
-        for column in rri_columns
-    }
-    values: List[float] = []
-    for row_index in range(len(frame)):
+    if source.timestamp_column and source.timestamp_column not in frame:
+        raise ValueError(f"缺少 HRV 时间列 {source.timestamp_column}")
+    anchors = (
+        pd.to_numeric(frame[source.timestamp_column], errors="coerce")
+        if source.timestamp_column
+        else None
+    )
+    units = {"s": 1000, "ms": 1, "us": 0.001}
+    values = frame[list(columns)].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float)
+    accepted = []
+    seen = set()
+    for i, row in enumerate(values):
+        valid = len(columns)
         if valid_column:
             try:
-                valid = int(float(frame.iloc[row_index][valid_column]))
-            except (TypeError, ValueError):
+                valid = max(0, int(float(frame[valid_column].iloc[i])))
+            except (TypeError, ValueError, OverflowError):
                 valid = 0
-        else:
-            valid = len(rri_columns)
-        valid = max(0, min(valid, len(rri_columns)))
-        for column in rri_columns[:valid]:
-            value = series[column][row_index]
-            if np.isfinite(value) and value > 0:
-                values.append(float(value))
-    return np.asarray(values, dtype=float)
+        anchor = None
+        if anchors is not None and np.isfinite(anchors.iloc[i]):
+            anchor = float(anchors.iloc[i]) * units[source.timestamp_unit]
+        for j, col in enumerate(columns):
+            value = row[j] * units[source.interval_unit]
+            reason = ""
+            if contact is not None and not contact.iloc[i]:
+                reason = "接触中断"
+            elif j >= valid:
+                reason = "无效槽"
+            elif not np.isfinite(value) or value <= 0:
+                reason = "无效间期"
+            elif not source.rr_min_ms <= value <= source.rr_max_ms:
+                reason = "超出间期范围"
+            elif anchor is not None and (anchor, col, value) in seen:
+                reason = "重复上报"
+            if not reason:
+                accepted.append(value)
+                if anchor is not None:
+                    seen.add((anchor, col, value))
+            events.append(
+                dict(
+                    row=int(frame.index[i]) + 1,
+                    column=col,
+                    raw=frame[col].iloc[i],
+                    unit=source.interval_unit,
+                    anchor_ms=anchor,
+                    reason=reason,
+                )
+            )
+    return np.asarray(accepted, dtype=float)
 
 
-def _read_log_source(path: Path, source: HrvSourceRule) -> Tuple[np.ndarray, List[str]]:
-    import pandas as pd
-
+def _read_log_source(
+    path: Path, source: HrvSourceRule, events: list
+) -> Tuple[np.ndarray, List[str]]:
     rule = _log_parse_rule(source)
     frame = LogParser(rule).parse_file(path, encoding=source.encoding or "utf-8")
     if frame is None or frame.empty:
@@ -443,6 +516,7 @@ def _read_log_source(path: Path, source: HrvSourceRule) -> Tuple[np.ndarray, Lis
             + ", ".join(str(column) for column in frame.columns)
         )
     warnings: List[str] = []
+    mask = None
     selected = frame
     if source.contact_column:
         if source.contact_column not in frame.columns:
@@ -453,10 +527,9 @@ def _read_log_source(path: Path, source: HrvSourceRule) -> Tuple[np.ndarray, Lis
             selected = frame.loc[mask]
     if selected.empty:
         raise ValueError(f"日志按接触条件过滤后没有数据: {path}")
-    values = (
-        pd.to_numeric(selected[source.rri_column], errors="coerce").dropna().to_numpy(dtype=float)
-    )
-    return _filter_range(values, source, warnings), warnings
+    values = _collect_events(frame, [source.rri_column], source, events, contact=mask)
+    _warn_range(events, warnings)
+    return values, warnings
 
 
 def _log_parse_rule(source: HrvSourceRule) -> ParseRule:
@@ -472,15 +545,13 @@ def _log_parse_rule(source: HrvSourceRule) -> ParseRule:
     raise ValueError("log 格式需要 parse、parse_rule 或 regex+columns")
 
 
-def _filter_range(values: np.ndarray, source: HrvSourceRule, warnings: List[str]) -> np.ndarray:
-    mask = (values >= source.rr_min_ms) & (values <= source.rr_max_ms)
-    rejected = int(len(values) - int(mask.sum()))
+def _warn_range(events: list, warnings: List[str]) -> None:
+    rejected = sum(event["reason"] == "超出间期范围" for event in events)
     if rejected:
         warnings.append(f"RRI 范围剔除 {rejected} 拍")
-    return values[mask]
 
 
-_SOURCE_READERS: Dict[str, Callable[[Path, HrvSourceRule], Tuple[np.ndarray, List[str]]]] = {
+_SOURCE_READERS: Dict[str, Callable[[Path, HrvSourceRule, list], Tuple[np.ndarray, List[str]]]] = {
     "csv": _read_csv_source,
     "chip": _read_chip_source,
     "log": _read_log_source,
