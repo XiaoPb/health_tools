@@ -67,7 +67,9 @@ from health_tools.api.operations import (
     run_split,
     run_validate,
 )
+from health_tools.api.preflight import run_preflight
 from health_tools.api.rule_operations import run_list_rules, run_read_rule, run_save_rule
+from health_tools.core.sessions import sessionize
 
 __all__ = [
     "AnalyzeRequest",
@@ -115,6 +117,8 @@ __all__ = [
     "ValidateRequest",
     "ValidationResult",
     "run_analyze",
+    "run_preflight",
+    "sessionize",
     "run_check",
     "run_classify",
     "run_config",
