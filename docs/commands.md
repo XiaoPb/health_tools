@@ -27,7 +27,9 @@ ghealth_tool --help
 | 增强统计分析 | [`metrics`](cmd_metrics.md) | `evaluate`、`offline` |
 | 运行离线算法并比较结果 | [`offline`](cmd_offline.md) | `config`、`plot` |
 | 计算产测指标 | [`factory`](cmd_factory.md) | `info` |
-| 分割大文件或不同帧段 | [`split`](cmd_split.md) | `process` |
+| 分割大文件或不同帧段 | [`preflight`](cmd_preflight.md) | 无 | 测试合同 JSON | 检查清单及逐点配对 |
+| [`sessionize`](cmd_sessionize.md) | 无 | 采集 CSV | 连续段 JSON |
+| [`split`](cmd_split.md) | `process` |
 | 批量复制或按帧预处理 | [`process`](cmd_process.md) | `split` |
 | 查看 CSV/规则结构 | [`info`](cmd_info.md) | `validate` |
 | 验证规则格式 | [`validate`](cmd_validate.md) | 对应业务命令 |

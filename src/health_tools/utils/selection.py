@@ -24,7 +24,7 @@ class SelectionStrategy(str, Enum):
 class SelectionGate:
     """选择门限条件"""
 
-    type: str  # "out_by", "error_gt", "stability", "snr"
+    type: str  # "deadline", "error_gt", "out_by"（兼容旧误差门限）, "stability", "snr"
     threshold: float
     mode: str = "exclude"  # "exclude" or "require"
 
@@ -127,12 +127,12 @@ def _apply_gate(
     time_col: str = "time",
 ) -> pd.Series:
     """应用门限条件"""
-    if gate.type == "out_by":
+    if gate.type == "deadline":
         valid = df[value_col].gt(0) & df[value_col].lt(float("inf"))
         return pd.Series(not (valid & df[time_col].le(gate.threshold)).any(), index=df.index)
-    if gate.type == "error_gt":
+    if gate.type in ("error_gt", "out_by"):
         if ref_col is None:
-            raise ValueError("error_gt 需要参考列")
+            raise ValueError(f"{gate.type} gate requires ref_col")
         error = abs(df[value_col] - df[ref_col])
         return error > gate.threshold
 

@@ -32,7 +32,7 @@ def load_config(
     Returns:
         合并后的配置字典
     """
-    config = {}
+    config: Dict[str, Any] = {}
 
     # 加载默认配置
     if default_config and default_config.exists():

@@ -329,3 +329,19 @@ run_check(
 
 正常离线跑库会把表头不匹配的 CSV 移到同级备份目录。只处理已有结果时设置
 `no_run=True`，并确保输出目录已包含 `数据整理` 或版本子目录。
+
+## 客户端与自动化兼容性
+
+客户端先检查 `ghealth_tool --version` 和目标命令的 `--help`。同一版本的命令和 Python API 使用相同判据。
+脚本可直接导入 `health_tools.api`，不需要安装外部 Skill。原有专用工作流在完成同样本对账前保留。
+
+| 场景 | CLI 能力检查 | Python 入口 | 结果验证 |
+|---|---|---|---|
+| 旧版本没有 preflight 命令 | 独立使用 check、analyze | run_check、run_analyze | 不签发全量复现通过 |
+| 采集边界与复现 | sessionize、preflight | sessionize、run_preflight | schema 1，核对合同和产物哈希、分母及每项状态 |
+| 多版本及点测 | metrics --spo2-results 或 --vshb | run_metrics(MetricsRequest(...)) | 读 errors、来源页、原始与复审分母 |
+| 只读跑库检查 | offline --preflight | run_offline(OfflineRequest(..., preflight=True)) | accepted/rejected 和 SHA-256 |
+| 常规报告 | analyze --report all | run_analyze(AnalyzeRequest(...)) | 核对 analysis_manifest.json 及图表、分段证据 |
+
+跨客户端均使用 UTF-8 JSON 和带表头 CSV。若 CLI 缺少目标选项，先核实安装路径和当前版本，
+不要静默降级为有移动行为的旧命令。私有模板和算法路径仅在本地指定。

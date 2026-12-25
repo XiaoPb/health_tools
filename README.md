@@ -108,6 +108,8 @@ chip 规则列名一致；未匹配列会补 0。当前 `parse --chip` 不能替
 | `convert` | `cv` | 转换、合并或分割 CSV 格式 | [convert](docs/cmd_convert.md) |
 | `info` | `i` | 查看 CSV 或规则信息 | [info](docs/cmd_info.md) |
 | `validate` | `val` | 验证 YAML 规则 | [validate](docs/cmd_validate.md) |
+| `preflight` | 无 | 测试完整性、金标映射与复现检查 | [preflight](docs/cmd_preflight.md) |
+| `sessionize` | 无 | 区分重启与采集断点 | [sessionize](docs/cmd_sessionize.md) |
 | `split` | 无 | 按列值、行数或时间分割数据 | [split](docs/cmd_split.md) |
 | `process` | 无 | 批量复制或按帧处理 CSV | [process](docs/cmd_process.md) |
 | `factory` | `snr`, `fac` | 计算 SNR、CTR 和 Noise | [factory](docs/cmd_factory.md) |
@@ -116,8 +118,8 @@ chip 规则列名一致；未匹配列会补 0。当前 `parse --chip` 不能替
 | `offline` | 无 | 调用离线算法、整理结果并评估 | [offline](docs/cmd_offline.md) |
 | `check` | `chk` | 检查范围、帧、居中、Ipd、ACC 和时间戳 | [check](docs/cmd_check.md) |
 | `analyze` | `ana` | 编排检查、评估、PSD 诊断并生成报告；`--type hrv` 做 RRI 分段对齐与达标分析 | [analyze](docs/cmd_analyze.md) |
-| `init-rule` | 无 | 规则辅助生成（扫描→草稿→应用）| *v0.5.22+* |
-| `metrics` | 无 | 增强统计分析 | *v0.5.22+* |
+| `init-rule` | 无 | 规则辅助生成（扫描→草稿→应用）| [init-rule](docs/cmd_init_rule.md) |
+| `metrics` | 无 | 增强统计分析 | [metrics](docs/cmd_metrics.md) |
 
 完整命令索引见 [命令说明](docs/commands.md)。
 

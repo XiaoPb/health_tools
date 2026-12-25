@@ -1,7 +1,5 @@
 """测试规则生成器"""
 
-from pathlib import Path
-
 import pytest
 
 from health_tools.rules.generator import (
@@ -161,7 +159,7 @@ def test_auto_inference_chinese_columns():
 
     # 检查中文列名推断（包含关键词即可）
     columns_dict = {col["name"]: col["role"] for col in draft["columns"]}
-    
+
     # 检查是否至少推断出一些列
     assert len(columns_dict) > 0
     # 验证包含关键词的列被正确推断

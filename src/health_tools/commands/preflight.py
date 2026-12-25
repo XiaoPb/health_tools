@@ -6,8 +6,7 @@ from pathlib import Path
 import click
 import pandas as pd
 
-from health_tools.api.preflight import run_preflight
-from health_tools.core.sessions import sessionize
+from health_tools.api import run_preflight, sessionize
 
 
 @click.command("sessionize")

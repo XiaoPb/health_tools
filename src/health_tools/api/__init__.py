@@ -17,6 +17,7 @@ from health_tools.api.file_operations import (
     run_factory,
     run_plot,
 )
+from health_tools.api.metrics import MetricsRequest, MetricsResult, run_metrics
 from health_tools.api.models import (
     AnalyzeRequest,
     AnalyzeResult,
@@ -70,8 +71,23 @@ from health_tools.api.operations import (
 from health_tools.api.preflight import run_preflight
 from health_tools.api.rule_operations import run_list_rules, run_read_rule, run_save_rule
 from health_tools.core.sessions import sessionize
+from health_tools.rules.generator import (
+    apply_answers,
+    generate_parse_rule_draft,
+    load_answers,
+    save_draft,
+    scan_raw_files,
+)
 
 __all__ = [
+    "MetricsRequest",
+    "MetricsResult",
+    "run_metrics",
+    "apply_answers",
+    "generate_parse_rule_draft",
+    "load_answers",
+    "save_draft",
+    "scan_raw_files",
     "AnalyzeRequest",
     "AnalyzeResult",
     "BatchResult",

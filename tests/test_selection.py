@@ -1,6 +1,5 @@
 """测试数据选择/取值策略模块"""
 
-import numpy as np
 import pandas as pd
 import pytest
 

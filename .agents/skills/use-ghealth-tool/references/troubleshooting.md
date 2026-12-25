@@ -56,7 +56,7 @@ pattern 支持有限，`parse --dry-run` 也不读取日志，两者都不能替
 ## offline 未启动或无结果
 
 1. 用 `config --show` 和 `offline --list --chip <chip>` 确认路径、等级、版本和默认版本。
-2. 检查输入是否被移动到同级 `<input>_mv`；表头必须与 chip `columns` 完全一致。
+2. 检查预检清单，仅在传入 `--quarantine` 时检查同级 `<input>_mv`；表头必须与 chip `columns` 完全一致。
 3. 检查版本目录中的 `cmd_setting.yaml`，本地配置会整份替换全局模板。
 4. 超时可显式增加 `--timeout`；异常返回后用 `--settle-timeout` 调整等待稳定时间。
 5. 已有完整结果使用 `--no-run` 重做整理、PSD 和准确度。

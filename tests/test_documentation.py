@@ -31,10 +31,10 @@ def _command_options(command_name: str) -> set[str]:
 
 
 def test_every_primary_command_has_complete_reference_page():
-    assert len(PRIMARY_COMMANDS) == 14
+    assert len(PRIMARY_COMMANDS) == 18
 
     for command_name in PRIMARY_COMMANDS:
-        doc_path = DOCS_DIR / f"cmd_{command_name}.md"
+        doc_path = DOCS_DIR / f"cmd_{command_name.replace('-', '_')}.md"
         assert doc_path.is_file(), f"缺少命令文档: {doc_path.name}"
         content = doc_path.read_text(encoding="utf-8")
         missing = sorted(
@@ -50,7 +50,7 @@ def test_command_indexes_cover_all_primary_commands():
     assert "--version" in readme
     assert "--log-level" in command_index
     for command_name in PRIMARY_COMMANDS:
-        doc_name = f"cmd_{command_name}.md"
+        doc_name = f"cmd_{command_name.replace('-', '_')}.md"
         assert doc_name in readme
         assert doc_name in command_index
 

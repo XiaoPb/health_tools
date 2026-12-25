@@ -18,7 +18,7 @@
 | `factory` (`snr`, `fac`) | CSV 文件/目录 | 指标表/CSV | chip/rule 提供列和 ADC 参数，CLI 可覆盖增益、电流、时长 |
 | `config` (`cfg`) | 配置选项 | 用户配置 | 初始化规则、扫描离线版本、设置默认版本 |
 | `evaluate` (`eval`) | 结果目录 | 评估报告 | `--type hr|spo2`；列索引为 1-based 且优先于列名 |
-| `offline` | 芯片 CSV 目录 | 版本结果、PSD、准确度 | 会调用 exe 并移动不合规输入；支持多版本和 `--no-run` |
+| `offline` | 芯片 CSV 目录 | 版本结果、PSD、准确度 | 默认不移动源文件，仅显式 --quarantine 隔离不合规输入；支持多版本和 `--no-run` |
 | `check` (`chk`) | 普通检查为 CSV/目录，分拣为 `.csv`/`.xlsx` 报告 | 检查报告/分拣目录 | 普通检查需 `-i`；可用 `-r` 复用 check YAML；`--sort` 需 `--sort-output`，未给 `--report` 时按输入目录推导报告 |
 | `analyze` (`ana`) | CSV/目录或 offline 结果 | 诊断报告和证据图 | `--focus` 强制深度分析；`--report markdown|pptx|all`；可复用 `--check-report`/`--offline-result`/`--figure-dir` |
 

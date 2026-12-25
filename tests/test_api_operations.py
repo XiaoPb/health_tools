@@ -17,7 +17,7 @@ from health_tools.api import (
     run_split,
     run_validate,
 )
-from health_tools.cli import PRIMARY_COMMANDS
+from health_tools.cli import COMMAND_MAP, PRIMARY_COMMANDS
 
 
 def _write_parse_rule(path: Path) -> Path:
@@ -112,7 +112,9 @@ def test_missing_input_raises_public_validation_error(tmp_path: Path):
 def test_all_cli_commands_delegate_to_public_api():
     commands_dir = Path(__file__).parents[1] / "src" / "health_tools" / "commands"
     for command in PRIMARY_COMMANDS:
-        source = (commands_dir / f"{command}.py").read_text(encoding="utf-8")
+        source = (commands_dir / f"{COMMAND_MAP[command][0].split('.')[-1]}.py").read_text(
+            encoding="utf-8"
+        )
         assert "from health_tools.api import" in source, command
 
 
@@ -126,7 +128,7 @@ def test_distribution_has_no_ui_or_streamlit_dependency():
     assert importlib.util.find_spec("health_tools.ui") is None
     assert "streamlit" not in source_text.lower()
     assert "streamlit" not in project.lower()
-    assert len(PRIMARY_COMMANDS) == 14
+    assert len(PRIMARY_COMMANDS) == 18
 
 
 def test_importing_public_api_does_not_load_terminal_frameworks():

@@ -130,8 +130,11 @@ def run_info(request: InfoRequest, *, context: Optional[ExecutionContext] = None
                     "size_bytes": target.stat().st_size,
                 },
                 schema=schema if request.schema else {},
-                preview=tuple(df.head(request.preview).to_dict(orient="records")),
-                statistics=statistics,
+                preview=tuple(
+                    {str(k): v for k, v in row.items()}
+                    for row in df.head(request.preview).to_dict(orient="records")
+                ),
+                statistics={str(k): v for k, v in statistics.items()},
             )
         else:
             raise RequestValidationError(f"不支持的文件类型: {target.suffix}")

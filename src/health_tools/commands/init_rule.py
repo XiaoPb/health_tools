@@ -5,7 +5,7 @@ from pathlib import Path
 
 import click
 
-from health_tools.rules.generator import (
+from health_tools.api import (
     apply_answers,
     generate_parse_rule_draft,
     load_answers,

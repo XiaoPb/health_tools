@@ -97,7 +97,7 @@ ghealth_tool offline --list --chip gh3220
 ghealth_tool offline -i data/ -c gh3220 --versions version_a,version_b -v
 ```
 
-运行前确认：输入表头严格符合 chip 规则、同级 `<input>_mv` 可以接收不合规文件、两个
+运行前确认：输入表头严格符合 chip 规则、用 `--preflight` 检查拒收清单、两个
 版本的 `cmd_setting.yaml` 参数顺序正确。验证每个版本目录中的整理结果、PSD 和
 `accuracy_report.csv`，以及根目录 `accuracy_report_all_versions.csv`。
 

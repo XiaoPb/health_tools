@@ -5,7 +5,7 @@
 
 import json
 from pathlib import Path
-from typing import Dict
+from typing import Any, Dict
 
 import yaml
 
@@ -20,7 +20,7 @@ def generate_parse_rule_draft(scan_result: Dict, chip: str) -> Dict:
     Returns:
         规则草稿字典
     """
-    draft = {
+    draft: Dict[str, Any] = {
         "meta": {"chip": chip, "auto_generated": True},
         "columns": [],
         "questions": [],
@@ -95,7 +95,7 @@ def scan_raw_files(raw_dir: Path, sample_size: int = 5) -> Dict:
     if not csv_files:
         raise ValueError(f"No CSV files found in {raw_dir}")
 
-    result = {"files_scanned": len(csv_files), "columns": [], "encodings": {}}
+    result: Dict[str, Any] = {"files_scanned": len(csv_files), "columns": [], "encodings": {}}
 
     column_counts: Dict[str, int] = {}
 

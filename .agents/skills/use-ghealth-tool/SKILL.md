@@ -38,14 +38,17 @@ description: Use when a task involves ghealth_tool/GHealth Tools, PPG CSV or日�
 | HR/SpO2 准确度 | `evaluate` | `--type hr|spo2`；列索引是 1-based |
 | SNR/CTR/Noise | `factory` | 确认 chip/rule、通道和最短时长 |
 | 配置/规则/离线版本 | `config` | `--init`、`--show`、`--add`、`--offline-path` |
-| 外部算法多版本跑库 | `offline` | 会调用 exe；普通模式可能移动不合规 CSV |
+| 外部算法多版本跑库 | `offline` | 默认只读预检，常规运行在输入副本上调用 exe |
+| 采集边界 | `sessionize` | 显式标明重启与帧号模数，保留原始顺序 |
+| 按测试核验 | `preflight` | 只在请求复现时提供 alignment，不能用参考准确度代替逐点比较 |
+| 取值与多版本统计 | `metrics` | 核对来源、总测试、出值及有效配对分母 |
 | 自动诊断报告 | `analyze` | 可复用 check/offline/PNG；核对证据和跳过原因 |
 
 ## 安全边界
 
 - 不覆盖已有输出；先检查目标路径，优先使用新的输出目录。
 - `classify --move` 会移动源文件；`check --sort` 会按报告分拣源文件。
-- `offline` 正常模式会把表头不完全匹配的 CSV 移到同级 `<输入目录名>_mv`；运行前明确说明并确认。
+- 仅显式 `offline --quarantine` 才将不合规 CSV 移到同级 `<输入目录名>_mv`；运行前明确说明并确认。
   `offline --no-run` 不调用外部算法，也不执行该输入预检移动。
 - `offline` 前确认 `TEE_Algorithm.exe`、版本、`cmd_setting.yaml`、采样率、通道映射和输出目录；不把未经小样本验证的命令用于生产数据。
 - `validate` 只做规则结构检查。parse 正则、分类条件、convert 对齐、evaluate 列语义和分析结论都必须用真实小样本验证。
