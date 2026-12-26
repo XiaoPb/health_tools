@@ -781,7 +781,7 @@ def test_xlsx_compact_sheet_keeps_full_columns_for_accuracy_only_batch(tmp_path)
     run_check(request)
     book = load_workbook(output)
     assert book["精简总表"].max_column == len(COMPACT_HEADER)
-    assert len(COMPACT_HEADER) == 32
+    assert "明细编号" in COMPACT_HEADER
 
 
 def test_xlsx_acc_axis_output_includes_single_axis_columns(tmp_path, fixture_csv):
@@ -896,15 +896,11 @@ def test_xlsx_items_only_input_writes_skip_row_without_csv_sidecars(tmp_path):
     run_check(CheckRequest(input_path=fixture, chip_name="gh3220", output_path=output))
     book = load_workbook(output)
     ws = book["总表"]
-    assert [cell.value for cell in ws[1]] == [
-        "文件名",
-        "总异常(结果)",
-        "主要异常项",
-        "文件相对路径",
-    ]
-    assert ws["A2"].value == "check_fixture.csv"
-    assert ws["B2"].value == "SKIP"
-    assert "跳过" in ws["C2"].value
+    row = dict(zip(*ws.iter_rows(values_only=True)))
+    assert row["文件名"] == "check_fixture.csv"
+    assert row["总异常(结果)"] == "UNKNOWN"
+    assert row["execution_status"] == "partial"
+    assert row["reason_code"] == "MISSING_COLUMN"
     assert not (tmp_path / "skip.csv").exists()
     assert not (tmp_path / "skip_compact.csv").exists()
 

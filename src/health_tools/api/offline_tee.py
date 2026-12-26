@@ -121,6 +121,7 @@ def _plan(request: OfflineRequest, config: Path, output: Path):
     debug = _pick(root, "debug_para*.txt", request.tee_debug, config)
     debug_items, algo_items = _fields(debug, config)
     fields = list(debug_items.items()) + list(algo_items.items())
+    initial_rates = [float(v) for name, v in fields if name == "raw_fs"]
     overrides = (
         {}
         if request.tee_raw
@@ -147,6 +148,8 @@ def _plan(request: OfflineRequest, config: Path, output: Path):
         raise RequestValidationError("缺少输入目录")
     argv = [str(exe), str(request.input_path.resolve()), str(output.resolve()), str(net)]
     return argv + [value for _, value in fields], {
+        "raw_fs_config": initial_rates,
+        "raw_fs_argv": [i + 4 for i, (name, _) in enumerate(fields) if name == "raw_fs"],
         "debug": str(debug),
         "debug_sha256": file_hash(debug),
         "debug_fields": list(debug_items),
@@ -169,6 +172,47 @@ def _sta_sections(path):
         elif line.strip():
             sections.setdefault(section, []).append(line)
     return sections
+
+
+def _rate_groups(source, originals):
+    """只读采样证据。未识别时间列的旧数据按默认值单列。"""
+    import csv
+
+    import pandas as pd
+
+    from health_tools.core.check_sampling import rate_evidence
+    from health_tools.core.checker import DataChecker
+
+    groups = {}
+    for name in originals:
+        path = source / name
+        if path.suffix.lower() != ".csv":
+            continue
+        rate = None
+        try:
+            with path.open(encoding="utf-8-sig", newline="") as handle:
+                reader = csv.reader(handle)
+                for skip in range(2):
+                    header = next(reader, [])
+                    if "TimeStamp" in header:
+                        break
+                else:
+                    groups.setdefault(None, []).append(name)
+                    continue
+            frame = pd.read_csv(
+                path, skiprows=skip, usecols=lambda col: col in ("FRAME_ID", "TimeStamp")
+            )
+            intervals, error = DataChecker._parse_timestamp_intervals_ms(frame["TimeStamp"])
+            evidence = rate_evidence(frame, intervals, "FRAME_ID")
+            rate = (
+                "冲突"
+                if error or evidence["rate_source"] == "时间戳冲突"
+                else evidence["detected_hz"]
+            )
+        except (OSError, ValueError, KeyError, csv.Error):
+            rate = "冲突"
+        groups.setdefault(rate, []).append(name)
+    return groups or {None: []}
 
 
 def run_tee(request, ctx):
@@ -211,7 +255,28 @@ def run_tee(request, ctx):
     items, artifacts, logs = [], [], []
     source = request.input_path.resolve()
     originals = {str(p.relative_to(source)): file_hash(p) for p in source.rglob("*") if p.is_file()}
+    groups = _rate_groups(source, originals)
+    batches = []
     for config, folder, argv, metadata in plans:
+        for hz, names in groups.items():
+            destination = folder
+            if len(groups) > 1:
+                label = "unknown" if hz is None else "conflict" if hz == "冲突" else f"{hz:g}Hz"
+                destination = folder / label
+            chosen = {
+                k: v for k, v in originals.items() if Path(k).suffix.lower() != ".csv" or k in names
+            }
+            batches.append(
+                (
+                    config,
+                    destination,
+                    [*argv[:2], str(destination.resolve()), *argv[3:]],
+                    metadata,
+                    hz,
+                    chosen,
+                )
+            )
+    for config, folder, argv, metadata, hz, selected_files in batches:
         ctx.check_cancelled("run")
         folder.mkdir(parents=True, exist_ok=False)
         manifest = folder / "tee.json"
@@ -222,23 +287,45 @@ def run_tee(request, ctx):
             "config_sha256": file_hash(config),
             "exe_sha256": file_hash(Path(argv[0])),
             "net_sha256": file_hash(Path(argv[3])),
-            "inputs": originals,
+            "inputs": selected_files,
+            "expected_hz": 25,
+            "detected_hz": None if hz == "冲突" else hz,
+            "run_hz": None,
+            "rate_source": "项目默认" if hz is None else "时间戳",
+            "rate_note": "偏离理论频率" if isinstance(hz, float) and hz != 25 else "",
             "dry_run": request.dry_run,
             "expected": ["*_result.csv", "sta_performance*.csv"],
         }
         reason = ""
-        if not request.dry_run:
+        indices = metadata["raw_fs_argv"]
+        planned = {float(argv[i]) for i in indices}
+        if hz == "冲突":
+            reason = "时间戳冲突，未执行跑库"
+        elif hz is not None and (
+            not float(hz).is_integer()
+            or (planned and planned != {hz})
+            or (not planned and hz != 25)
+        ):
+            reason = f"检测 {hz:g} Hz，当前版本 raw_fs 未匹配，核对支持范围并使用 --tee-set raw_fs=实际值 预览"
+        elif len(planned) > 1 or any(rate <= 0 or not rate.is_integer() for rate in planned):
+            reason = "raw_fs 配置冲突或无效"
+        info["planned_hz"] = next(iter(planned)) if len(planned) == 1 else None
+        if not request.dry_run and not reason:
             log = folder / "tee.log"
             logs.append(log)
             try:
                 with TemporaryDirectory(dir=output) as temp, log.open("wb") as stream:
                     isolated = Path(temp) / "input"
-                    shutil.copytree(source, isolated)
+                    isolated.mkdir()
+                    for name in selected_files:
+                        target = isolated / name
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(source / name, target)
                     if {
                         str(p.relative_to(isolated)): file_hash(p)
                         for p in isolated.rglob("*")
                         if p.is_file()
-                    } != originals:
+                    } != selected_files:
                         raise ValueError("预检后输入发生变化")
                     command = [argv[0], str(isolated), *argv[2:]]
                     info["executed_argv"] = command
@@ -269,6 +356,8 @@ def run_tee(request, ctx):
                         reason = reason or f"sta 文件读取失败: {exc}"
             if not info["result"] and not reason:
                 reason = "没有结果 CSV"
+            if not reason and indices and log.stat().st_size and info["result"]:
+                info["run_hz"] = float(info["executed_argv"][indices[0]])
         info["error"] = reason
         manifest.write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf8")
         artifacts.append(manifest)

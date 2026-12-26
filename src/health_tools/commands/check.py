@@ -1,7 +1,5 @@
 """数据检查命令"""
 
-import csv
-import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
@@ -46,8 +44,8 @@ if TYPE_CHECKING:
     default=None,
     help="指定期望时间戳间隔基准 (毫秒)，偏差超过20%则FAIL",
 )
-@click.option("--ref-hr-column", help="心率金标列名；指定后启用心率金标检查")
-@click.option("--ref-spo2-column", help="血氧金标列名；指定后启用血氧金标检查")
+@click.option("--ref-hr-column", help="心率金标列名，筛查候选仅供复审")
+@click.option("--ref-spo2-column", help="血氧金标列名，仅用于覆盖与配对，质量暂不评价")
 @click.option(
     "--ref-sample-rate",
     type=click.FloatRange(min=0.0, min_open=True),
@@ -102,14 +100,31 @@ if TYPE_CHECKING:
     "report_path",
     type=click.Path(),
     default=None,
-    help="分拣使用的检查报告路径，支持 .csv 和 .xlsx",
+    help="分拣使用的检查报告路径，支持 .csv 和 .xlsx，也支持摘要 .json",
 )
 @click.option("--sort-output", "sort_output", type=click.Path(), default=None, help="分拣输出目录")
 @click.option("-w", "--workers", type=int, default=1, help="并行线程数 (默认1)")
 @click.option("-v", "--verbose", is_flag=True, help="显示详细信息")
+@click.option(
+    "--review",
+    "review_path",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="心率金标人工复审 CSV",
+)
+@click.option(
+    "--metric", type=click.Choice(["hr", "spo2"]), help="检查指标，与规则 metric 保持一致"
+)
+@click.option(
+    "--preflight-manifest",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="关联预检 manifest.json 的测试编号与证据表",
+)
 @click.pass_context
 def check_cmd(
     ctx: click.Context,
+    metric: Optional[str],
+    review_path: Optional[Path],
+    preflight_manifest: Optional[Path],
     input_path: Optional[str],
     rule_file: Optional[str],
     chip_name: Optional[str],
@@ -158,6 +173,9 @@ def check_cmd(
             return cli_value
         return rule_value if rule_file else default
 
+    if metric and rule.metric and metric != rule.metric:
+        raise click.UsageError(f"--metric={metric} 与规则 metric={rule.metric} 冲突")
+    metric = metric or rule.metric
     ratios = rule.ratios
     timestamp = rule.timestamp
     reference = rule.reference
@@ -193,8 +211,11 @@ def check_cmd(
     )
     scene_regex = effective("scene_regex", scene_regex, rule.scene_regex, None)
     accuracy_enabled = accuracy.enabled
-    accuracy_ref_column = accuracy.ref_column
-    accuracy_online_column = accuracy.online_column
+    accuracy_ref_column: Optional[str] = accuracy.ref_column
+    accuracy_online_column: Optional[str] = accuracy.online_column
+    if not accuracy.enabled and (metric == "spo2" or ref_spo2_column):
+        accuracy_online_column = None
+        accuracy_ref_column = None
     accuracy_comp_column = accuracy.comp_column
     accuracy_thresholds = None
     accuracy_inclusive = accuracy.inclusive
@@ -217,6 +238,9 @@ def check_cmd(
             lambda: run_check(
                 CheckRequest(
                     input_path=Path(input_path) if input_path else None,
+                    metric=metric,
+                    review_path=review_path,
+                    preflight_manifest=preflight_manifest,
                     rule_file=rule_file,
                     chip_name=chip_name,
                     checks=checks,
@@ -260,7 +284,8 @@ def check_cmd(
                 context=context,
             )
         )
-    print_batch("检查处理结果", result.batch, console, verbose)
+    if not sort_report:
+        print_batch("检查处理结果", result.batch, console, verbose)
     if verbose:
         for item in result.batch.items:
             if item.status.value == "SKIP":
@@ -282,6 +307,25 @@ def check_cmd(
             "[green]分拣完成[/green]: "
             f"{distribution}, 跳过={result.sort_counts.get('skipped', 0)}"
         )
+    if result.summary_path:
+        from collections import Counter
+
+        quality = Counter(row["quality_status"] for row in result.rows)
+        pending = sum(row["review_status"] == "pending" for row in result.rows)
+        console.print(
+            "数据质量 "
+            + "，".join(
+                f"{status}={quality[status]}" for status in ("PASS", "WARNING", "FAIL", "UNKNOWN")
+            )
+            + f"，待复审={pending}"
+        )
+        console.print(f"检查摘要: {result.summary_path}")
+        for row in result.rows:
+            if row.get("execution_status") != "completed":
+                console.print(
+                    f"{row['文件相对路径']} {row['execution_status']} {row.get('reason','')}",
+                    markup=False,
+                )
     if result.report_path:
         console.print(f"[green]检查报告已保存: {result.report_path}[/green]")
         if result.compact_report_path:
@@ -518,101 +562,11 @@ def _save_report_csv(
 
 
 def _sort_report_files(report_path: Path, output_dir: Path) -> Dict[str, int]:
-    """根据检查报告按异常优先级移动文件，并生成分类列表CSV。"""
-    from health_tools.api.check_operation import _sort_category
+    """复用公共报告读取和只读分拣。"""
+    from health_tools.api.check_operation import _sort_report
+    from health_tools.api.errors import RequestValidationError
 
-    rows = _read_report_rows(report_path)
-    if not rows:
-        raise click.ClickException(f"检查报告为空: {report_path}")
-
-    fieldnames = rows[0].keys()
-    required = {"文件名", "总异常(结果)", "文件相对路径"}
-    missing = required - set(fieldnames)
-    if missing:
-        raise click.ClickException(
-            "检查报告缺少必要列: "
-            + ", ".join(sorted(missing))
-            + "，请重新运行 check 生成带文件相对路径的新报告"
-        )
-
-    records: Dict[str, List[List[str]]] = {"normal": [], "abnormal": []}
-    stats: Dict[str, int] = {"skipped": 0}
-    report_dir = report_path.parent
-
-    for row in rows:
-        rel_path_text = row.get("文件相对路径", "").strip()
-        file_name = row.get("文件名", "").strip()
-        scene = row.get("场景分类", "default") or "default"
-        category = _sort_category(row)
-        bucket = "normal" if category == "normal" else "abnormal"
-        category_records = records[bucket]
-        if not rel_path_text:
-            category_records.append(
-                [file_name, rel_path_text, "", "跳过", "文件相对路径为空", category, scene]
-            )
-            stats["skipped"] += 1
-            continue
-
-        rel_path = Path(rel_path_text)
-        if rel_path.is_absolute() or ".." in rel_path.parts:
-            category_records.append(
-                [file_name, rel_path_text, "", "跳过", "文件相对路径非法", category, scene]
-            )
-            stats["skipped"] += 1
-            continue
-
-        target_dir = (
-            output_dir / "normal" if category == "normal" else output_dir / "abnormal" / category
-        )
-        src_path = report_dir / rel_path
-        dst_path = target_dir / rel_path
-
-        if not src_path.exists():
-            category_records.append(
-                [file_name, rel_path_text, str(dst_path), "跳过", "源文件不存在", category, scene]
-            )
-            stats["skipped"] += 1
-            continue
-        if dst_path.exists():
-            category_records.append(
-                [file_name, rel_path_text, str(dst_path), "跳过", "目标文件已存在", category, scene]
-            )
-            stats["skipped"] += 1
-            continue
-
-        dst_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(src_path), str(dst_path))
-        category_records.append(
-            [file_name, rel_path_text, str(dst_path), "已移动", "", category, scene]
-        )
-        stats[category] = stats.get(category, 0) + 1
-
-    output_dir.mkdir(parents=True, exist_ok=True)
-    _write_sort_list(output_dir / "normal_files.csv", records["normal"])
-    _write_sort_list(output_dir / "abnormal_files.csv", records["abnormal"])
-    return stats
-
-
-def _read_report_rows(report_path: Path) -> List[Dict[str, str]]:
-    with open(report_path, newline="", encoding="utf-8-sig") as f:
-        return list(csv.DictReader(f))
-
-
-def _append_sort_record(
-    status: str,
-    normal_records: List[List[str]],
-    abnormal_records: List[List[str]],
-    record: List[str],
-) -> None:
-    if status == "PASS":
-        normal_records.append(record)
-    else:
-        abnormal_records.append(record)
-
-
-def _write_sort_list(path: Path, records: List[List[str]]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", newline="", encoding="utf-8-sig") as f:
-        writer = csv.writer(f)
-        writer.writerow(["文件名", "文件相对路径", "目标路径", "状态", "原因", "分类", "场景分类"])
-        writer.writerows(records)
+    try:
+        return _sort_report(report_path, output_dir)
+    except RequestValidationError as exc:
+        raise click.ClickException(str(exc)) from exc

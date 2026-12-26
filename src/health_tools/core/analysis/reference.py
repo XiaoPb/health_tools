@@ -16,6 +16,7 @@ def analyze_reference(
     thresholds: Dict[str, Any],
     *,
     sample_rate: Optional[float] = None,
+    screen: bool = True,
     timestamps: Optional[Sequence[object]] = None,
 ) -> Tuple[Dict[str, Any], np.ndarray]:
     """返回全局有效性、局部问题和可用于准确度计算的样本掩码。"""
@@ -60,8 +61,7 @@ def analyze_reference(
         run_start = index
     longest_seconds = longest / rate if rate > 0 else 0.0
     stale = bool(np.any(stale_positions))
-    if stale:
-        in_range = in_range & ~stale_positions
+    if screen and stale:
         issues.append(
             f"参考值最长连续不变 {longest_seconds:.1f}s，"
             f"位置(前10)={_positions(stale_positions)}，需人工复审"
@@ -86,10 +86,9 @@ def analyze_reference(
         thresholds.get("ref_jump_per_second", thresholds.get("jump_per_second", 20))
     )
     jump_mask = pair_valid & (jump_rate > jump_threshold)
-    if np.any(jump_mask):
+    if screen and np.any(jump_mask):
         jump_positions = np.zeros(len(ref), dtype=bool)
         jump_positions[np.flatnonzero(jump_mask) + 1] = True
-        in_range = in_range & ~jump_positions
         issues.append(
             f"参考值跳变超过 {jump_threshold:g}/s，位置(前10)={_positions(jump_positions)}"
         )
@@ -101,10 +100,11 @@ def analyze_reference(
             "reference_valid": globally_valid,
             "reference_valid_ratio": valid_ratio,
             "reference_range_valid_ratio": range_valid_ratio,
-            "reference_stale": stale,
-            "reference_issues": issues,
-            "polar_review_required": bool(issues),
-            "polar_issues": issues,
+            "reference_stale": screen and stale,
+            "reference_quality": ("待复审" if issues else "未发现候选") if screen else "暂不评价",
+            "reference_issues": issues if screen else [],
+            "polar_review_required": screen and bool(issues),
+            "polar_issues": issues if screen else [],
         },
         in_range,
     )

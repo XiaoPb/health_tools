@@ -343,7 +343,7 @@ def test_sampling_positions_and_identical_sample_frames_are_cached(monkeypatch, 
     assert result.batch.ok_count == 1
     assert calls["positions"] == 1
     assert calls["samples"].count(("REF_RESULT0", "ALGO_RESULT0", "COMP")) == 1
-    assert calls["samples"].count(("REF_RESULT5", "ALGO_RESULT0", "COMP")) == 1
+    assert calls["samples"].count(("REF_RESULT5", "ALGO_RESULT0", "COMP")) == 0
 
 
 def test_sampling_cache_key_keeps_distinct_reference_columns_separate(monkeypatch, tmp_path):

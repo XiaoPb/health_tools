@@ -204,6 +204,9 @@ gain_tia_map:
 
 ## check 规则
 
+可选顶层 `metric` 允许 `hr`、`spo2`，与显式 `--metric` 取值冲突时报错。默认血氧准确度列组为 5，
+心率为 0，显式列名优先。血氧质量暂不评价，心率金标候选仅待复审。未启用准确度不生成空指标列。
+
 路径：`rules/check/<name>.yaml`。check 规则描述芯片、列语义、检查阈值、时间戳/金标列和
 准确度标定策略。它不描述本次运行的输入输出路径或并行控制；`-i/-o/--sort/--report/--sort-output/
 --workers/-v` 必须由 CLI 或 API 传入。规则名按用户目录 → 包内目录查找，绝对路径直接使用。
@@ -211,6 +214,7 @@ gain_tia_map:
 ```yaml
 version: "1.0"
 description: 默认数据质量、准确度与分拣规则
+metric: hr
 chip: gh3036
 checks: [range, ipd, frame, center, acc, agc, ref]
 issue_priority: [frame_fail, range_fail, acc_fail, timestamp_fail, frame_warning, reference_fail, acc_warning, center_fail, accuracy]

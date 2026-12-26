@@ -26,6 +26,7 @@ from health_tools.api.models import (
     AnalyzeResult,
     BatchResult,
     CheckRequest,
+    CheckResult,
     EvaluateRequest,
     ItemResult,
     ItemStatus,
@@ -406,7 +407,7 @@ def _copy_files(files: Sequence[Path], root: Path, output: Path) -> Dict[str, Pa
 
 
 def _build_classification_manifest(
-    report_path: Path, output: Path, source_root: Optional[Path] = None
+    report_path: Path, output: Path, source_root: Optional[Path] = None, *, evidence=None
 ) -> Tuple[Path, Path, List[Path]]:
     """根据 check 报告复制分类数据，并写出可续跑的 manifest。"""
     from health_tools.api.check_operation import _sort_category
@@ -417,36 +418,51 @@ def _build_classification_manifest(
     manifest_json = output / "classification_manifest.json"
     rows: List[Dict[str, str]] = []
     copied: List[Path] = []
-    with report_path.open("r", newline="", encoding="utf-8-sig") as handle:
-        for row in csv.DictReader(handle):
-            relative = (row.get("文件相对路径") or row.get("文件名") or "").strip()
-            if not relative:
-                continue
-            source = (Path(source_root) if source_root is not None else report_path.parent) / Path(
-                relative
-            )
-            category = _sort_category(row)
-            category = {"center": "centered"}.get(category, category)
-            target = classify_root / category / Path(relative)
-            status = "copied"
-            reason = ""
-            if not source.exists():
-                status, reason = "missing", "源文件不存在"
-            else:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                if not target.exists():
-                    shutil.copy2(source, target)
-                copied.append(target)
-            rows.append(
-                {
-                    "file": row.get("文件名", Path(relative).name),
-                    "source": str(source),
-                    "relative_path": relative,
-                    "category": category,
-                    "status": status,
-                    "reason": reason,
-                }
-            )
+    from health_tools.api.check_evidence import digest
+    from health_tools.api.check_operation import read_check_report
+
+    _, total, _ = read_check_report(evidence or report_path)
+    for row in total:
+        relative = (row.get("文件相对路径") or row.get("文件名") or "").strip()
+        if not relative:
+            continue
+        source = (Path(source_root) if source_root is not None else report_path.parent) / Path(
+            relative
+        )
+        base = Path(source_root) if source_root is not None else report_path.parent
+        if base.is_file():
+            base = base.parent
+            source = base / relative
+        if (
+            not source.resolve().is_relative_to(base.resolve())
+            or Path(relative).anchor
+            or ".." in Path(relative).parts
+        ):
+            raise RequestValidationError(f"报告路径越界: {relative}")
+        if source.is_file() and row.get("sha256") and digest(source) != row["sha256"]:
+            raise RequestValidationError(f"检查报告过期，输入 SHA-256 不匹配: {relative}")
+        category = _sort_category(row)
+        category = {"center": "centered"}.get(category, category)
+        target = classify_root / category / Path(relative)
+        status = "copied"
+        reason = ""
+        if not source.exists():
+            status, reason = "missing", "源文件不存在"
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if not target.exists():
+                shutil.copy2(source, target)
+            copied.append(target)
+        rows.append(
+            {
+                "file": row.get("文件名", Path(relative).name),
+                "source": str(source),
+                "relative_path": relative,
+                "category": category,
+                "status": status,
+                "reason": reason,
+            }
+        )
     output.mkdir(parents=True, exist_ok=True)
     with manifest_path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(
@@ -661,19 +677,87 @@ def _offline_record_for(
     return stem_matches[0] if len(stem_matches) == 1 else None
 
 
-def _apply_check_results(records: List[AnalysisRecord], report_path: Optional[Path], rule) -> None:
+def _apply_check_results(
+    records: List[AnalysisRecord], report_path: Optional[Path | CheckResult], rule
+) -> None:
     import pandas as pd
 
-    if report_path is None or not report_path.exists():
+    if report_path is None or (isinstance(report_path, Path) and not report_path.exists()):
         return
-    report = pd.read_csv(report_path, encoding="utf-8-sig")
+    from health_tools.api.check_operation import read_check_report
+
+    _, rows, _ = read_check_report(report_path, records[0].analysis_type if records else None)
+    report = pd.DataFrame(rows).fillna("")
     for record in records:
         if record.features.get("input_status") == "SKIP":
             continue
         row = _rows_for_record(report, records, record, ("文件相对路径",), ("文件名",))
-        if row.empty:
+        if len(row) != 1:
+            record.features["check_status"] = "UNKNOWN"
+            record.warnings.append("历史报告缺证据或无法唯一匹配")
+            record.features["raw_valid"] = False
+            _refresh_diagnosis(record, rule)
             continue
         values = row.iloc[0]
+        for key in (
+            "test_id",
+            "preflight_state",
+            "mapping_passed",
+            "segment_diagnosis.csv",
+            "reference_mapping.csv",
+            "mapping_check.csv",
+            "execution_status",
+            "review_status",
+            "rate_source",
+            "rate_note",
+            "reason_code",
+        ):
+            record.features[key] = values.get(key, "")
+        for key in ("expected_hz", "detected_hz", "run_hz"):
+            record.features[key] = float(values[key]) if values.get(key) else None
+        if record.analysis_type == "hr" and values.get("_events"):
+            events = json.loads(values["_events"])
+            for event in events:
+                if "review_status" not in event:
+                    continue
+                windows = []
+                for window in record.features.get("signal_windows", []):
+                    if (
+                        window["end_row"] <= event["start_row"]
+                        or window["start_row"] >= event["end_row"]
+                    ):
+                        continue
+                    windows.append(
+                        dict(
+                            segment_id=window.get("segment_id"),
+                            file="segment_diagnosis.csv",
+                            state=window.get("state"),
+                            acc_valid=window.get("state") in {"static", "dynamic", "transition"},
+                            start_row=window["start_row"],
+                            end_row=window["end_row"],
+                            channels={
+                                name: {
+                                    key: wave.get(key)
+                                    for key in ("status", "cycles", "peak_intervals_s")
+                                }
+                                for name, wave in window.get("channels", {}).items()
+                            },
+                        )
+                    )
+                event["windows"] = windows
+            record.features["check_events"] = events
+        if str(values.get("mapping_passed")).lower() == "false":
+            record.features["reference_valid"] = False
+            record.features["polar_review_required"] = record.analysis_type == "hr"
+            record.warnings.append("转换映射存在差异，暂停依赖参考的归因")
+        if values.get("review_status") == "pending":
+            record.warnings.append("心率金标待复审，保留原始配对")
+        if record.analysis_type == "spo2":
+            record.notes.append("血氧金标质量暂不评价")
+        if values.get("rate_note"):
+            record.notes.append(
+                f"理论 25 Hz，检测 {values.get('detected_hz') or '未知'} Hz，{values['rate_note']}"
+            )
         failures = []
         for column in report.columns:
             if not column.endswith("(结果)") or column == "总异常(结果)":
@@ -715,19 +799,25 @@ def _apply_check_results(records: List[AnalysisRecord], report_path: Optional[Pa
         record.features["check_signal_failed"] = any(
             "居中" in name or "IPD" in name.upper() for name in failures
         )
-        record.features["raw_valid"] = bool(record.features.get("raw_valid") and not failures)
+        record.features["raw_valid"] = bool(
+            record.features.get("raw_valid")
+            and not failures
+            and record.features["check_status"] not in {"FAIL", "UNKNOWN"}
+        )
         _refresh_diagnosis(record, rule)
 
 
 def _apply_compact_check_results(
-    records: List[AnalysisRecord], report_path: Optional[Path], rule
+    records: List[AnalysisRecord], report_path: Optional[Path | CheckResult], rule
 ) -> None:
     """将精简 check 长表按文件聚合为诊断事实，不解析说明文本。"""
     import pandas as pd
 
-    if report_path is None or not report_path.exists():
+    if report_path is None or (isinstance(report_path, Path) and not report_path.exists()):
         return
-    report = pd.read_csv(report_path, encoding="utf-8-sig")
+    from health_tools.api.check_operation import read_check_report
+
+    report = pd.DataFrame(read_check_report(report_path)[2])
     if "检查项" not in report.columns:
         return
     for record in records:
@@ -1018,7 +1108,9 @@ def run_check_stage(
     context: ExecutionContext,
     root: Optional[Path] = None,
     files: Optional[Sequence[Path]] = None,
-) -> Optional[Path]:
+    *,
+    structured: bool = False,
+) -> Optional[Path | CheckResult]:
     if request.check_report_path is not None:
         return request.check_report_path
     if not chip:
@@ -1034,6 +1126,7 @@ def run_check_stage(
     result = run_check(
         CheckRequest(
             input_path=check_input,
+            metric=request.analysis_type if request.analysis_type in {"hr", "spo2"} else None,
             chip_name=chip,
             # 分析流程默认校验 40 ms 时间戳间隔；显式列名仍优先。
             timestamp_column=request.timestamp_column or "TimeStamp",
@@ -1047,7 +1140,7 @@ def run_check_stage(
         ),
         context=context,
     )
-    return result.report_path
+    return result if structured and isinstance(result, CheckResult) else result.report_path
 
 
 def _invoke_check_stage(
@@ -1058,7 +1151,7 @@ def _invoke_check_stage(
     context: ExecutionContext,
     root: Path,
     files: Sequence[Path],
-) -> Optional[Path]:
+) -> Optional[Path | CheckResult]:
     """兼容旧五参数替换函数，并向新版入口传递预发现输入。"""
     base_args = (request, source, chip, output, context)
     discovered_args = (root, files)
@@ -1070,6 +1163,8 @@ def _invoke_check_stage(
         stage_signature.bind(*base_args, *discovered_args)
     except TypeError:
         return run_check_stage(*base_args)
+    if "structured" in stage_signature.parameters:
+        return run_check_stage(*base_args, *discovered_args, structured=True)
     return run_check_stage(*base_args, *discovered_args)
 
 
@@ -1123,8 +1218,31 @@ def _escalate(
         for record in candidates:
             record.notes.append("无法识别芯片，未执行离线 PSD 分析")
         return []
+    groups: Dict[int, List[AnalysisRecord]] = {}
+    for record in candidates:
+        detected = record.features.get("detected_hz")
+        rate = float(detected or request.sample_rate or record.features.get("sample_rate") or 25)
+        if (
+            record.features.get("rate_source") == "时间戳冲突"
+            or not rate.is_integer()
+            or rate <= 0
+            or (detected and request.sample_rate and detected != request.sample_rate)
+        ):
+            record.warnings.append("采样率冲突或不可表示，未执行离线分析")
+            continue
+        groups.setdefault(int(rate), []).append(record)
+    submitted = []
+    for hz, group in groups.items():
+        suffix = Path(f"{hz}Hz") if len(groups) > 1 else Path()
+        submitted.extend(
+            _run_rate_group(request, group, root, chip, rule, output, context, hz, suffix)
+        )
+    return submitted
+
+
+def _run_rate_group(request, candidates, root, chip, rule, output, context, hz, suffix):
     paths = [Path(record.source) for record in candidates]
-    offline_input = output / "offline_input"
+    offline_input = output / "offline_input" / suffix
     _copy_files(paths, root, offline_input)
     from health_tools.api.offline_operation import run_offline
 
@@ -1132,7 +1250,8 @@ def _escalate(
         result = run_offline(
             OfflineRequest(
                 input_path=offline_input,
-                output_path=output / "offline",
+                output_path=output / "offline" / suffix,
+                hba_fs=hz,
                 chip_name=chip,
                 ver=request.offline_version,
                 accuracy_thresholds=request.accuracy_thresholds,
@@ -1144,6 +1263,12 @@ def _escalate(
         for record in candidates:
             record.notes.append(f"离线 PSD 分析未完成: {exc}")
         return paths
+    logs = getattr(result, "logs", ())
+    verified = bool(logs) and all(
+        path.is_file()
+        and f"参数 hba_fs={hz}\n" in path.read_text(encoding="utf8", errors="replace")
+        for path in logs
+    )
     if _custom_accuracy(request):
         psd_results = analyze_psd_directory(
             result.output_dir or output / "offline",
@@ -1156,6 +1281,15 @@ def _escalate(
     for record in candidates:
         match = _psd_for_record(record, psd_results)
         if match:
+            if verified:
+                record.features["run_hz"] = hz
+                record.features["rate_note"] = "已核实离线命令参数及产物"
+                record.notes = [
+                    note.replace("跑库未执行", f"跑库 {hz} Hz") for note in record.notes
+                ]
+                record.notes.append(f"离线命令 hba_fs={hz}，已匹配 PSD")
+            else:
+                record.warnings.append("实跑采样率缺少日志证据")
             _merge_psd(record, match, rule)
         else:
             record.notes.append("离线结果中未找到对应 PSD")
@@ -1720,6 +1854,10 @@ def run_analyze(
             ref_column=request.ref_column or rule.columns.get("reference"),
             pred_column=request.pred_column or rule.columns.get("prediction"),
         )
+    if request.check_report_path is not None:
+        from health_tools.api.check_operation import read_check_report
+
+        read_check_report(request.check_report_path, request.analysis_type, request=request)
     output.mkdir(parents=True, exist_ok=True)
     stages = output / "stages"
     figures = output / "figures"
@@ -1813,13 +1951,19 @@ def run_analyze(
         state.start("discover", discover_fingerprint)
         state.complete("discover", raw_files, fingerprint=discover_fingerprint)
         chip = request.chip_name or detect_chip(raw_files[0])
+        evidence = None
         check_path: Optional[Path] = request.check_report_path
         state.start("check", check_fingerprint)
         if check_path is None and chip:
             try:
-                check_path = _invoke_check_stage(
+                check_result = _invoke_check_stage(
                     request, source, chip, stages, ctx, root, raw_files
                 )
+                if isinstance(check_result, CheckResult):
+                    evidence = check_result
+                    check_path = check_result.report_path
+                else:
+                    check_path = check_result
                 if check_path:
                     state.complete("check", [check_path], fingerprint=check_fingerprint)
                 else:
@@ -1849,7 +1993,7 @@ def run_analyze(
                 state.start("classify", classify_fingerprint)
                 try:
                     manifest, manifest_json, _ = _build_classification_manifest(
-                        Path(check_path), output, source
+                        Path(check_path), output, source, evidence=evidence
                     )
                 except Exception as exc:
                     state.fail("classify", exc)
@@ -1892,14 +2036,8 @@ def run_analyze(
         if stage_notes:
             for record in records:
                 record.notes.extend(stage_notes)
-        if check_path and Path(check_path).name == "check_report_compact.csv":
-            _apply_compact_check_results(records, check_path, rule)
-        else:
-            _apply_check_results(records, check_path, rule)
-            compact_path = (
-                Path(check_path).with_name("check_report_compact.csv") if check_path else None
-            )
-            _apply_compact_check_results(records, compact_path, rule)
+        _apply_check_results(records, evidence or check_path, rule)
+        _apply_compact_check_results(records, evidence or check_path, rule)
         _apply_evaluate_results(records, evaluate_path, rule)
         for record in records:
             for message in stage_notes:

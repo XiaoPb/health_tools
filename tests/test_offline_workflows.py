@@ -222,3 +222,37 @@ def test_tee_version_specific_files(tmp_path):
         assert argv[4:] == list(map(str, range(i + 1)))
         for path in (argv[0], argv[3], record["debug"]):
             assert Path(path).parent == root / str(i)
+
+
+def test_tee_rate_groups_check_each_version(tmp_path, monkeypatch):
+    root = tmp_path / "tool"
+    root.mkdir()
+    source = tmp_path / "input"
+    source.mkdir()
+    (root / "TEE_Algorithm.exe").touch()
+    (root / "goodix_spo2_net.c").touch()
+    (root / "debug_para.txt").write_text("bit_ctr=71")
+    for hz in (25, 50):
+        (root / f"goodix_spo2_config_v{hz}.c").write_text(f".raw_fs={hz},")
+        (source / f"{hz}.csv").write_text(
+            "TimeStamp,FRAME_ID\n" + "".join(f"{i*1000//hz},{i}\n" for i in range(250))
+        )
+    calls = []
+
+    def runner(argv, **kwargs):
+        calls.append(argv[-1])
+        assert [p.stem for p in Path(argv[1]).glob("*.csv")] == [argv[-1]]
+        (Path(argv[2]) / "a_result.csv").write_text("x\n1\n")
+        kwargs["stdout"].write(b"need para num:6\nimported algo config : (num=1)")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr("health_tools.api.offline_tee.subprocess.run", runner)
+    req = OfflineRequest(
+        input_path=source, tool_root=root, all_versions=True, output_path=tmp_path / "out"
+    )
+    result = run_offline(req)
+    assert sorted(calls) == ["25", "50"]
+    assert result.batch.fail_count == 2
+    manifests = [json.loads(p.read_text("utf8")) for p in (tmp_path / "out").rglob("tee.json")]
+    assert sorted(m["run_hz"] for m in manifests if not m["error"]) == [25, 50]
+    assert all(m["run_hz"] is None for m in manifests if m["error"])

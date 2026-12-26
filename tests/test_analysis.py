@@ -2111,7 +2111,7 @@ def test_psd_polar_out_of_range_requires_manual_review(tmp_path: Path):
     assert "人工复审" in decision["evidence"]
 
 
-def test_reference_missing_and_stale_samples_reduce_global_valid_ratio():
+def test_reference_missing_excluded_but_stale_kept_for_review():
     values = np.array([100.0] * 130 + [np.nan] * 10 + [101.0] * 60)
     features, mask = analyze_reference(
         values,
@@ -2125,9 +2125,10 @@ def test_reference_missing_and_stale_samples_reduce_global_valid_ratio():
     )
 
     assert features["polar_review_required"] is True
-    assert features["reference_valid"] is False
-    assert features["reference_valid_ratio"] < 0.8
-    assert not mask[:130].any()
+    assert features["reference_valid"] is True
+    assert features["reference_valid_ratio"] == 0.95
+    assert mask[:130].all()
+    assert not mask[130:140].any()
 
 
 def test_local_polar_issue_warns_without_replacing_global_psd_diagnosis(tmp_path: Path):

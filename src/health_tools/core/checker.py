@@ -16,6 +16,16 @@ if TYPE_CHECKING:
     from health_tools.api.models import CheckAccuracyResult
 
 
+def _spans(channel, positions, code):
+    """将连续异常行压缩成左闭右开的区间。"""
+    if not len(positions):
+        return []
+    return [
+        (channel, int(group[0]), int(group[-1]) + 1, code)
+        for group in np.split(positions, np.flatnonzero(np.diff(positions) != 1) + 1)
+    ]
+
+
 @dataclass
 class CheckResult:
     """单项检查结果"""
@@ -28,6 +38,7 @@ class CheckResult:
     abnormal_ratio: float = 0.0
     threshold_ratio: float = 0.0
     channel_metrics: Dict[str, Dict[str, float]] = field(default_factory=dict)
+    intervals: list = field(default_factory=list)
 
     def __post_init__(self):
         if not self.status:
@@ -50,6 +61,12 @@ class FileCheckReport:
     accuracy_methods: Tuple[str, ...] = ()
     name: str = "default"
     hand: str = "default"
+    metric: Optional[str] = None
+    inclusive: bool = False
+    thresholds: tuple = ()
+    evidence: dict = field(default_factory=dict)
+    events: list = field(default_factory=list)
+    reviewed_accuracy: Optional["CheckAccuracyResult"] = None
 
     @property
     def all_passed(self) -> bool:
@@ -57,7 +74,12 @@ class FileCheckReport:
 
     @property
     def total_status(self) -> str:
-        return "PASS" if self.all_passed else "FAIL"
+        statuses = {r.status for r in self.results if r.name not in {"心率金标", "血氧金标"}}
+        if "FAIL" in statuses:
+            return "FAIL"
+        if statuses & {"ERROR", "MISSING"} or not statuses & {"PASS", "WARNING"}:
+            return "UNKNOWN"
+        return "WARNING" if "WARNING" in statuses else "PASS"
 
 
 @dataclass
@@ -155,7 +177,14 @@ class DataChecker:
             status=status,
             abnormal_ratio=ratio,
             threshold_ratio=threshold_ratio,
-            channel_metrics=channel_metrics or {},
+            channel_metrics=channel_metrics
+            or {
+                "-": {
+                    "abnormal_count": int(abnormal_count),
+                    "total_count": int(total_count),
+                    "abnormal_ratio": ratio,
+                }
+            },
         )
 
     def run_all(self, df: pd.DataFrame) -> List[CheckResult]:
@@ -300,6 +329,8 @@ class DataChecker:
             )
 
         range_min, range_max = self._get_data_range()
+        channels = {}
+        spans = []
 
         abnormal_cols: List[str] = []
         details: List[str] = []
@@ -311,7 +342,17 @@ class DataChecker:
             if col_data.empty:
                 continue
             total_cells += len(col_data)
-            out_of_range = ((col_data < range_min) | (col_data > range_max)).sum()
+            mask = (col_data < range_min) | (col_data > range_max)
+            out_of_range = mask.sum()
+            if out_of_range:
+                spans.extend(
+                    _spans(col, df.index.get_indexer(col_data.index[mask]), "OUT_OF_RANGE")
+                )
+                channels[col] = {
+                    "abnormal_count": int(out_of_range),
+                    "total_count": len(col_data),
+                    "abnormal_ratio": float(out_of_range / len(col_data) * 100),
+                }
             if out_of_range > 0:
                 total_abnormal += out_of_range
                 pct = out_of_range / len(col_data) * 100
@@ -320,8 +361,9 @@ class DataChecker:
 
         pct = total_abnormal / total_cells * 100 if total_cells > 0 else 0
         col_names = ", ".join(abnormal_cols)
-        return self._build_result(
+        result = self._build_result(
             name="数据范围",
+            channel_metrics=channels,
             abnormal_count=total_abnormal,
             total_count=total_cells,
             threshold_ratio=threshold_ratio,
@@ -336,6 +378,9 @@ class DataChecker:
             ),
             details=details,
         )
+
+        result.intervals = spans
+        return result
 
     def check_frame_completeness(
         self, df: pd.DataFrame, threshold_ratio: float = 1.0
@@ -370,6 +415,12 @@ class DataChecker:
                 f"丢包 {lost} 帧, 实际 {actual_count} 帧, 预期 {expected} 帧, " f"丢包率 {pct:.2f}%"
             ),
         )
+        if lost:
+            gaps = frame_ids.diff()
+            gap_mask = (gaps - 1) % 256 > 0 if self.chip_name.startswith("gh3220") else gaps > 1
+            result.intervals = _spans(
+                frame_col, df.index.get_indexer(frame_ids.index[gap_mask]), "FRAME_GAP"
+            )
         if start_offset:
             start_summary = f"首帧 {first_frame} 非起始帧 0"
             if lost == 0:
@@ -437,6 +488,7 @@ class DataChecker:
         total_abnormal = 0
         channel_metrics: Dict[str, Dict[str, float]] = {}
         _, full_scale = self._adc_domain()
+        spans = []
         center_low = 0.3 * full_scale
         center_high = 0.85 * full_scale
 
@@ -465,6 +517,15 @@ class DataChecker:
                 "near_full_ratio": float(near_full.mean() * 100),
             }
             if out_total > 0:
+                spans.extend(
+                    _spans(
+                        col,
+                        df.index.get_indexer(
+                            centered.index[(centered < center_low) | (centered > center_high)]
+                        ),
+                        "OFF_CENTER",
+                    )
+                )
                 total_abnormal += out_total
                 pct = out_total / len(col_data) * 100
                 off_center_cols.append(col)
@@ -494,6 +555,7 @@ class DataChecker:
             ),
             details=details,
         )
+        result.intervals = spans
         result.channel_metrics = channel_metrics
         return result
 
@@ -612,6 +674,13 @@ class DataChecker:
             else ""
         )
         abnormal_times = []
+        spans = _spans(column, step_indices, "REFERENCE_JUMP")
+        spans.extend(
+            _spans(column, np.flatnonzero((~finite) | values.eq(0).to_numpy()), "REFERENCE_MISSING")
+        )
+        spans.extend(
+            _spans(column, np.flatnonzero(range_mask.to_numpy() & finite), "REFERENCE_RANGE")
+        )
         stale_positions = []
         if step_count:
             abnormal_times.extend(f"阶跃@{_time_at(int(index))}" for index in step_indices[:10])
@@ -631,6 +700,7 @@ class DataChecker:
                 else:
                     duration = len(indices) / sample_rate
                 if duration > stale_seconds:
+                    spans.append((column, int(start), int(end) + 1, "REFERENCE_CONSTANT"))
                     stale_positions.append(int(start))
                     if timestamp is not None:
                         abnormal_times.append(f"静止@{_time_at(int(start))}")
@@ -705,6 +775,7 @@ class DataChecker:
             not reasons or warning_only,
             summary,
             status=status,
+            intervals=spans,
             channel_metrics=metrics,
         )
 
@@ -797,7 +868,7 @@ class DataChecker:
                     f"第{idx}个间隔: {interval:.3f}ms, " f"偏差 {abs(interval - baseline_ms):.3f}ms"
                 )
 
-        return self._build_result(
+        result = self._build_result(
             name="时间戳间隔",
             abnormal_count=abnormal_count,
             total_count=total_count,
@@ -812,6 +883,13 @@ class DataChecker:
             ),
             details=details,
         )
+
+        result.intervals = _spans(
+            timestamp_column,
+            df.index.get_indexer(intervals_ms[abnormal_mask].index),
+            "TIMESTAMP_INTERVAL",
+        )
+        return result
 
     @staticmethod
     def _format_ms(value: float) -> str:

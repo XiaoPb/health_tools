@@ -69,7 +69,7 @@ console = Console()
 )
 @click.option("--resume/--no-resume", default=True, help="复用输出目录中已完成阶段")
 @click.option("--restart", is_flag=True, help="清理分析状态后重新开始")
-@click.option("--fast-report", is_flag=True, help="使用现有 check CSV/PNG 快速生成 PPT")
+@click.option("--fast-report", is_flag=True, help="使用已有 check 报告和 PNG 快速生成 PPT")
 @click.option("--workers", type=int, default=4, help="并行工作数（默认 4）")
 @click.option("-v", "--verbose", is_flag=True, help="显示文件级结果")
 def analyze_cmd(

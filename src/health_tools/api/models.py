@@ -153,8 +153,15 @@ class CheckResult:
     compact_report_path: Optional[Path] = None
     sort_counts: Mapping[str, int] = field(default_factory=dict)
     reference_detail_paths: Tuple[Path, ...] = ()
+    summary_path: Optional[Path] = None
+    rows: Tuple[Mapping[str, Any], ...] = ()
+    details: Tuple[Mapping[str, Any], ...] = ()
+    events: Mapping[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "events", _freeze(self.events))
+        object.__setattr__(self, "rows", _freeze(self.rows))
+        object.__setattr__(self, "details", _freeze(self.details))
         object.__setattr__(self, "sort_counts", _freeze(self.sort_counts))
         object.__setattr__(
             self,
@@ -595,6 +602,10 @@ class CheckRequest:
     issue_priority: Tuple[str, ...] = field(
         default_factory=lambda: normalize_check_issue_priority(None)
     )
+
+    metric: Optional[str] = None
+    review_path: Optional[Path] = None
+    preflight_manifest: Optional[Path] = None
 
     def __post_init__(self) -> None:
         object.__setattr__(

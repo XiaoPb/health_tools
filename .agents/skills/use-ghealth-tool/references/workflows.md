@@ -40,9 +40,9 @@ ghealth_tool check -i data/ --sort --report reports/check_report.xlsx --sort-out
 显式 `-c/--chip` 覆盖规则芯片。准确度统计按共同有效边界计算，Comp 列全为 0 时跳过
 Comp vs Ref，不把它计作低准确度。
 先完成上一条 check 命令生成 `reports/check_report.xlsx`，再执行第二条命令；`--sort` 只读取既有
-`.csv` 或 `.xlsx` 报告并移动源文件，不会在同一次调用中重新检查。分拣时 `-i/--input` 是源 CSV
+`.csv` 或 `.xlsx` 报告并复制源文件，不会在同一次调用中重新检查。分拣时 `-i/--input` 是源 CSV
 根目录，报告中的 `文件相对路径` 以它为根；省略 `-i` 时使用报告所在目录。报告放在数据根目录外时
-必须显式指定 `-i`。分拣会移动源文件且不会覆盖目标，执行前确认报告路径和相对路径指向正确数据。
+必须显式指定 `-i`。分拣会复制源文件且不会覆盖目标，执行前确认报告路径和相对路径指向正确数据。
 
 启用准确度与标定示例（策略写在 check YAML，不写成 CLI 选项）：
 

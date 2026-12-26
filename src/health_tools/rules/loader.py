@@ -683,12 +683,13 @@ class RuleLoader:
             if key not in {"version", "description", "chip", "accuracy", "issue_priority"}
         }
         accuracy_data = data.get("accuracy") or {}
+        group = "5" if data.get("metric") == "spo2" else "0"
         marks = tuple(_build_accuracy_mark(mark) for mark in accuracy_data.get("marks", []))
         accuracy = CheckAccuracyRule(
             enabled=bool(accuracy_data.get("enabled", False)),
-            ref_column=str(accuracy_data.get("ref_column", "REF_RESULT0")),
-            online_column=str(accuracy_data.get("online_column", "ALGO_RESULT0")),
-            comp_column=accuracy_data.get("comp_column", "COMP_RESULT0"),
+            ref_column=str(accuracy_data.get("ref_column", "REF_RESULT" + group)),
+            online_column=str(accuracy_data.get("online_column", "ALGO_RESULT" + group)),
+            comp_column=accuracy_data.get("comp_column", "COMP_RESULT" + group),
             methods=tuple(
                 str(method)
                 for method in accuracy_data.get(

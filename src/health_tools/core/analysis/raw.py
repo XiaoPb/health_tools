@@ -271,8 +271,21 @@ def analyze_raw_file(
     timestamp_name = timestamp_column or columns.get("timestamp")
     ref = _numeric(frame, ref_name)
     pred = _numeric(frame, pred_name)
+    detected = None
+    if chip_rule and timestamp_name and timestamp_name in frame and not sample_rate:
+        from health_tools.core.check_sampling import rate_evidence
+        from health_tools.core.checker import DataChecker
+
+        intervals, _ = DataChecker._parse_timestamp_intervals_ms(frame[timestamp_name])
+        evidence = rate_evidence(
+            frame, intervals, (chip_rule.frame_column if chip_rule else "") or "FRAME_ID"
+        )
+        detected = evidence["detected_hz"]
     rate = (
-        sample_rate or rule.sampling.get("sample_rate") or _infer_sample_rate(frame, timestamp_name)
+        sample_rate
+        or detected
+        or rule.sampling.get("sample_rate")
+        or _infer_sample_rate(frame, timestamp_name)
     )
     rate = float(rate or 0)
     if not np.isfinite(rate) or rate < 0:
@@ -295,6 +308,7 @@ def analyze_raw_file(
     shared_time = time_axis[prepared.start : prepared.end]
     reference_features: Dict[str, Any] = {
         "reference_valid": False,
+        "reference_quality": "暂不评价" if analysis_type == "spo2" else "缺少参考",
         "reference_issues": [],
         "polar_review_required": False,
         "polar_issues": [],
@@ -302,7 +316,7 @@ def analyze_raw_file(
     reference_mask: Optional[np.ndarray] = None
     if ref is not None:
         reference_features, reference_mask = analyze_reference(
-            shared_ref, rule.thresholds, sample_rate=rate
+            shared_ref, rule.thresholds, sample_rate=rate, screen=analysis_type == "hr"
         )
         if analysis_type != "hr":
             reference_features["polar_review_required"] = False
@@ -322,8 +336,8 @@ def analyze_raw_file(
         )
         metrics = {
             **_accuracy_metrics(
-                shared_ref,
-                shared_pred,
+                shared_ref[reference_mask] if reference_mask is not None else shared_ref,
+                shared_pred[reference_mask] if reference_mask is not None else shared_pred,
                 accuracy_thresholds,
                 accuracy_inclusive,
             ),

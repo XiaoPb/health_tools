@@ -15,6 +15,12 @@ import numpy as np
 import pandas as pd
 from openpyxl import load_workbook  # type: ignore[import-untyped]
 
+from health_tools.api.check_evidence import (
+    digest,
+    metric_label,
+    save_summary,
+    summarize,
+)
 from health_tools.api.context import ExecutionContext
 from health_tools.api.errors import RequestValidationError
 from health_tools.api.models import (
@@ -27,8 +33,9 @@ from health_tools.api.models import (
     ProgressEvent,
 )
 from health_tools.api.operations import _batch, _context, _load_rule, _require_path
+from health_tools.core.check_sampling import rate_evidence
 from health_tools.models.rules import normalize_check_issue_priority
-from health_tools.utils.accuracy import format_metric_name, resolve_accuracy_methods
+from health_tools.utils.accuracy import resolve_accuracy_methods
 from health_tools.utils.errors import (
     REASON_PROCESS_FAILED,
     classify_exception,
@@ -248,6 +255,14 @@ def _fallback_check_category(row: Dict[str, str]) -> str:
 def _sort_category(row: Dict[str, str], issue_priority: Optional[Sequence[str]] = None) -> str:
     """按异常优先级为单个报告行选择唯一分拣目录。"""
     status = row.get("总异常(结果)", "").strip().upper()
+    if row.get("execution_status", "completed") != "completed" or status not in (
+        "PASS",
+        "FAIL",
+        "WARNING",
+    ):
+        return "unknown"
+    if row.get("review_status") == "pending" and status != "FAIL":
+        return "pending"
     category, _ = _primary_match(row, issue_priority)
     if category:
         return category
@@ -533,6 +548,8 @@ def _accuracy_methods(reports) -> List[str]:
         ),
         (),
     )
+    if not any(getattr(r, "accuracy_result", None) is not None for r in reports):
+        return []
     methods = list(configured or _DEFAULT_ACCURACY_METHODS)
     for report in reports:
         result = getattr(report, "accuracy_result", None)
@@ -544,14 +561,22 @@ def _accuracy_methods(reports) -> List[str]:
     return methods
 
 
-def _accuracy_header(prefix: str, methods: List[str]) -> List[str]:
-    return [f"{prefix}准确度样本数"] + [
-        f"{prefix}{('' if method == 'correlation' else ' ')}{('相关系数' if method == 'correlation' else format_metric_name(method))}{'准确度' if method.startswith('within_') else ''}"
-        for method in methods
-    ]
+def _accuracy_header(prefix, methods, report):
+    if not methods:
+        return []
+    labels = [f"{prefix}准确度样本数"]
+    for method in methods:
+        hit = method.startswith("within_") or any(
+            t.get("name") == method for t in report.thresholds
+        )
+        label = "相关系数" if method == "correlation" else " " + metric_label(report, method)
+        labels.append(prefix + label + ("准确度" if hit else ""))
+    return labels
 
 
-def _accuracy_values(result, methods: List[str]) -> List[object]:
+def _accuracy_values(result, methods: List[str], report) -> List[object]:
+    if not methods:
+        return []
     if result is None:
         return ["-"] * (len(methods) + 1)
     values = result or {}
@@ -559,8 +584,10 @@ def _accuracy_values(result, methods: List[str]) -> List[object]:
     for method in methods:
         value = values.get(method)
         if value is None:
-            row.append("-")
-        elif method.startswith("within_"):
+            row.append("" if result.get("samples") == 0 else "-")
+        elif method.startswith("within_") or any(
+            t.get("name") == method for t in report.thresholds
+        ):
             row.append(f"{float(value):.2f}%")
         else:
             row.append(f"{float(value):.2f}")
@@ -639,9 +666,11 @@ def _report_columns(reports, acc_reports, include_axis: bool) -> Tuple[List[str]
                         [f"ACC{kind}{axis}次数", f"ACC{kind}{axis}最长帧", f"ACC{kind}{axis}前10帧"]
                     )
     header.extend(["场景分类", "姓名", "手别", "主要异常项"])
-    header.extend(_accuracy_header("Online", methods))
-    header.extend(_accuracy_header("Comp", methods))
-    header.extend(["准确度标定分类", "准确度标定说明", "文件相对路径"])
+    header.extend(_accuracy_header("Online", methods, reports[0] if reports else None))
+    header.extend(_accuracy_header("Comp", methods, reports[0] if reports else None))
+    if methods:
+        header.extend(["准确度标定分类", "准确度标定说明"])
+    header.append("文件相对路径")
     leading_columns = [
         "文件名",
         "芯片",
@@ -728,11 +757,20 @@ def _report_rows_for_xlsx(
                 ),
             ]
         )
-        row.extend(_accuracy_values(getattr(accuracy_result, "online", None), methods))
-        row.extend(_accuracy_values(getattr(accuracy_result, "comp", None), methods))
-        row.extend([*_accuracy_mark_values(report), _relative_path(report.file_path, base)])
+        row.extend(_accuracy_values(getattr(accuracy_result, "online", None), methods, report))
+        row.extend(_accuracy_values(getattr(accuracy_result, "comp", None), methods, report))
+        if methods:
+            row.extend(_accuracy_mark_values(report))
+        row.append(_relative_path(report.file_path, base))
         row_by_name = dict(zip(header, row))
-        rows.append({column: row_by_name[column] for column in output_header})
+        info = summarize(report)
+        row_by_name["总异常(结果)"] = info["quality_status"]
+        if info["quality_status"] == "UNKNOWN" or info["review_status"] == "pending":
+            if row_by_name["主要异常项"] in {"正常", "金标异常", "金标警告"}:
+                row_by_name["主要异常项"] = (
+                    "待复审" if info["review_status"] == "pending" else "证据不足"
+                )
+        rows.append({**{column: row_by_name[column] for column in output_header}, **info})
     for item in items:
         item_path = Path(item.input)
         try:
@@ -746,7 +784,17 @@ def _report_rows_for_xlsx(
         rows.append(
             {
                 "文件名": item_path.name,
-                "总异常(结果)": status,
+                "芯片": "",
+                "总异常(结果)": "UNKNOWN",
+                "quality_status": "UNKNOWN",
+                "review_status": "not_applicable",
+                "execution_status": (
+                    "error"
+                    if status == "FAIL"
+                    else "partial" if item.category == "MISSING_COLUMN" else "skipped"
+                ),
+                "reason_code": "READ_ERROR" if status == "FAIL" else item.category or "SKIPPED",
+                "reason": reason,
                 "主要异常项": f"{'跳过' if status == 'SKIP' else '失败'}：{reason}",
                 "文件相对路径": _relative_path(item_path, base),
             }
@@ -764,7 +812,11 @@ def _save_report(
     issue_priority: Optional[Sequence[str]] = None,
 ) -> None:
     rows = _report_rows_for_xlsx(reports, acc_reports, base, include_axis, items, issue_priority)
-    output_header = _report_output_header(reports, acc_reports, include_axis)
+    output_header = list(
+        dict.fromkeys(key for row in rows for key in row)
+    ) or _report_output_header(reports, acc_reports, include_axis)
+    output_header.remove("文件相对路径")
+    output_header.append("文件相对路径")
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("w", newline="", encoding="utf-8-sig") as handle:
         writer = csv.writer(handle)
@@ -806,6 +858,8 @@ COMPACT_HEADER = [
     "比较对象",
     "准确度指标",
     "准确度阈值",
+    "明细编号",
+    "metric",
 ]
 
 
@@ -848,7 +902,7 @@ def _compact_rows_for_xlsx(reports, base: Path) -> List[Dict[str, object]]:
                 agc_metrics = result.channel_metrics
                 break
         for result in report.results:
-            if result.status not in {"WARNING", "FAIL"}:
+            if result.status not in {"WARNING", "FAIL", "MISSING", "ERROR"}:
                 continue
             metrics = result.channel_metrics or {"-": {}}
             for channel, metric in metrics.items():
@@ -879,6 +933,8 @@ def _compact_rows_for_xlsx(reports, base: Path) -> List[Dict[str, object]]:
                         "总数": metric.get("total_count", ""),
                         "异常占比": _format_compact_percent(
                             metric.get("abnormal_ratio", result.abnormal_ratio)
+                            if metric.get("total_count") and "abnormal_count" in metric
+                            else ""
                         ),
                         "偏低占比": _format_compact_percent(metric.get("low_ratio", "")),
                         "偏高占比": _format_compact_percent(metric.get("high_ratio", "")),
@@ -896,7 +952,7 @@ def _compact_rows_for_xlsx(reports, base: Path) -> List[Dict[str, object]]:
                         "金标最长静止帧": metric.get("longest_static_frames", ""),
                         "金标静止帧阈值": metric.get("static_frame_threshold", ""),
                         "金标异常时间": metric.get("abnormal_times", ""),
-                        "说明": "",
+                        "说明": result.summary,
                         "比较对象": "",
                         "准确度指标": "",
                         "准确度阈值": "",
@@ -931,7 +987,7 @@ def _compact_rows_for_xlsx(reports, base: Path) -> List[Dict[str, object]]:
                     "异常占比": _format_compact_percent(metric_value),
                     "说明": mark.label,
                     "比较对象": ("Online vs Comp" if has_right else "Ref"),
-                    "准确度指标": format_metric_name(metric),
+                    "准确度指标": metric_label(report, metric),
                     "准确度阈值": first.threshold,
                 }
             )
@@ -969,6 +1025,117 @@ def _is_sort_path_within_base(path: Path, base: Path) -> bool:
     except (OSError, RuntimeError):
         return False
     return resolved_path.is_relative_to(resolved_base)
+
+
+def read_check_report(report: Path | CheckResult, metric=None, *, request=None, rule_file=None):
+    """读取指定总表，优先从配套摘要获取明细，保持旧版表格可读。"""
+    import json
+
+    if isinstance(report, CheckResult):
+        rows = [{k: "" if v is None else str(v) for k, v in row.items()} for row in report.rows]
+        for row in rows:
+            row["_events"] = report.events.get(row["文件相对路径"], "[]")
+        return list(dict.fromkeys(k for row in rows for k in row)), rows, list(report.details)
+    summary = (
+        report
+        if report.suffix.lower() == ".json"
+        else report.with_name(report.stem + "_summary.json")
+    )
+    details = []
+    if summary.is_file():
+        try:
+            data = json.loads(summary.read_text(encoding="utf-8-sig"))
+            if data["schema_version"] != 1 or not isinstance(data["files"], list):
+                raise ValueError("不支持的 schema_version 或 files")
+            if metric and data.get("metric") and metric != data["metric"]:
+                raise ValueError(f"指标不一致: {metric} / {data['metric']}")
+            if rule_file:
+                from health_tools.api.check_evidence import rule_digest
+
+                if data.get("rule_file_sha256") != rule_digest(rule_file):
+                    raise ValueError("检查规则文件已变化或缺少规则摘要")
+            if request is not None:
+                mapping = data.get("column_mapping", {})
+                for name, expected in (
+                    ("reference", request.ref_column),
+                    ("prediction", request.pred_column),
+                    ("timestamp", request.timestamp_column),
+                ):
+                    if expected and mapping.get(name) and expected != mapping[name]:
+                        raise ValueError(f"{name} 列变化: {mapping[name]} / {expected}")
+                if request.sample_rate and any(
+                    row.get("detected_hz") and float(row["detected_hz"]) != request.sample_rate
+                    for row in data["files"]
+                ):
+                    raise ValueError(f"指定采样率 {request.sample_rate} Hz 与检测值不一致")
+            if report != summary and (
+                data["outputs"][0] != report.name or data["report_sha256"] != digest(report)
+            ):
+                raise ValueError("总表文件名或 SHA-256 不匹配")
+            rows = [
+                {
+                    k: "" if v is None else str(v)
+                    for k, v in row.items()
+                    if k not in {"items", "accuracy", "events", "reviewed_accuracy"}
+                }
+                for row in data["files"]
+            ]
+            for row, source in zip(rows, data["files"]):
+                row["_events"] = json.dumps(source.get("events", []), ensure_ascii=False)
+            header = list(dict.fromkeys(k for row in rows for k in row))
+            details = data["details"]
+        except (KeyError, TypeError, ValueError, IndexError) as exc:
+            raise RequestValidationError(f"检查报告过期或摘要无效 {summary}: {exc}") from exc
+    else:
+        header, rows = _read_sort_report(report)
+        if "检查项" in header and "总异常(结果)" not in header:
+            return header, [], rows
+        if report.suffix.lower() == ".csv" and _compact_report_path(report).is_file():
+            _, details = _read_sort_report(_compact_report_path(report))
+        if report.suffix.lower() == ".xlsx":
+            book = load_workbook(report, read_only=True, data_only=True)
+            try:
+                if "精简总表" in book.sheetnames:
+                    values = book["精简总表"].iter_rows(values_only=True)
+                    keys = next(values, ())
+                    details = [dict(zip(keys, line)) for line in values]
+            finally:
+                book.close()
+    seen = set()
+    for row in rows:
+        key = (row.get("文件相对路径") or row.get("文件名") or "").replace(chr(92), "/").casefold()
+        if key and key in seen:
+            raise RequestValidationError(f"检查报告路径重复，无法唯一匹配: {key}")
+        seen.add(key)
+        if metric and row.get("metric") and row["metric"] != metric:
+            raise RequestValidationError("检查报告指标不一致")
+        if (
+            row.get("test_id")
+            and not row.get("preflight_state")
+            and row.get("test_id") != row.get("文件相对路径")
+        ):
+            raise RequestValidationError(f"检查报告测试 ID 与路径不一致: {key}")
+        if row.get("quality_status"):
+            if row["quality_status"] != row.get("总异常(结果)"):
+                raise RequestValidationError(f"检查报告状态不一致: {key}")
+            continue
+        status = row.get("总异常(结果)", "")
+        if row.get("心率金标(结果)") in ("FAIL", "WARNING") and metric != "spo2":
+            row["review_status"] = "pending"
+        if any(row.get(k + "(结果)") in ("FAIL", "WARNING") for k in ("心率金标", "血氧金标")):
+            row["历史主要异常项"] = row.get("主要异常项", "")
+            for key in ("心率金标", "血氧金标"):
+                if key + "(结果)" in row:
+                    row["历史" + key] = row[key + "(结果)"]
+                    row[key + "(结果)"] = "NOT_APPLICABLE"
+            statuses = {v for k, v in row.items() if k.endswith("(结果)") and k != "总异常(结果)"}
+            status = next((k for k in ("FAIL", "WARNING", "PASS") if k in statuses), "UNKNOWN")
+            row["主要异常项"] = ""
+        if status not in ("PASS", "FAIL", "WARNING"):
+            status = "UNKNOWN"
+            row["reason"] = "历史报告缺证据"
+        row["总异常(结果)"] = status
+    return header, rows, details
 
 
 def _read_sort_report(report: Path) -> Tuple[List[str], List[Dict[str, str]]]:
@@ -1031,8 +1198,10 @@ def _sort_report(
     issue_priority: Optional[Sequence[str]] = None,
     *,
     source_root: Optional[Path] = None,
+    metric: Optional[str] = None,
+    rule_file: Optional[str] = None,
 ) -> Dict[str, int]:
-    header, rows = _read_sort_report(report)
+    header, rows, _ = read_check_report(report, metric, rule_file=rule_file)
     if not header or not any(column.strip() for column in header):
         raise RequestValidationError(
             f"检查报告为空或缺少表头: {report}；请确认第 1 行是中文报告列名"
@@ -1052,6 +1221,20 @@ def _sort_report(
         scene = row.get("场景分类", "default") or "default"
         category = _sort_category(row, issue_priority)
         bucket = "normal" if category == "normal" else "abnormal"
+        if category in {"unknown", "pending"}:
+            records[bucket].append(
+                [
+                    file_name,
+                    relative_text,
+                    "",
+                    "跳过",
+                    row.get("reason") or category,
+                    category,
+                    scene,
+                ]
+            )
+            stats["skipped"] += 1
+            continue
         if not relative_text:
             records[bucket].append([file_name, "", "", "跳过", "文件相对路径为空", category, scene])
             stats["skipped"] += 1
@@ -1104,13 +1287,15 @@ def _sort_report(
             stats["skipped"] += 1
             continue
         destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(source), str(destination))
+        if row.get("sha256") and row["sha256"] != digest(source):
+            raise RequestValidationError(f"检查报告过期，输入 SHA-256 不匹配: {relative_text}")
+        shutil.copy2(source, destination)
         records[bucket].append(
             [
                 file_name,
                 relative_text,
                 str(destination),
-                "已移动",
+                "已复制",
                 "",
                 category,
                 scene,
@@ -1124,10 +1309,45 @@ def _sort_report(
 
 def run_check(request: CheckRequest, *, context: Optional[ExecutionContext] = None) -> CheckResult:
     """检查 CSV 数据质量，或按既有报告分拣文件。"""
+    from dataclasses import replace
+
+    from health_tools.core.checker import CheckResult as Finding
     from health_tools.core.checker import DataChecker, FileCheckReport
     from health_tools.rules.loader import RuleLoader
     from health_tools.utils.csv_handler import CSVHandler
 
+    if request.metric not in (None, "hr", "spo2"):
+        raise RequestValidationError(f"不支持的 metric: {request.metric}")
+    if request.ref_spo2_column and not request.metric and not request.ref_hr_column:
+        request = replace(request, metric="spo2")
+    if request.metric == "hr" and request.ref_spo2_column:
+        raise RequestValidationError("metric=hr 与血氧金标列冲突")
+    if request.metric == "spo2" and request.ref_hr_column:
+        raise RequestValidationError("metric=spo2 与心率金标列冲突")
+    if request.metric == "hr" and request.accuracy_enabled:
+        request = replace(
+            request,
+            accuracy_ref_column=request.accuracy_ref_column
+            or request.ref_hr_column
+            or "REF_RESULT0",
+            accuracy_online_column=request.accuracy_online_column or "ALGO_RESULT0",
+        )
+    if request.metric == "spo2":
+        request = replace(
+            request,
+            ref_hr_column=None,
+            accuracy_ref_column=request.accuracy_ref_column
+            or request.ref_spo2_column
+            or "REF_RESULT5",
+            accuracy_online_column=request.accuracy_online_column or "ALGO_RESULT5",
+        )
+    from health_tools.api.check_evidence import apply_reviews, collect_events, read_reviews
+
+    if request.timestamp_column and request.timestamp_base_ms is None:
+        request = replace(request, timestamp_base_ms=40.0)
+    reviews = read_reviews(request.review_path)
+    if request.review_path and (request.metric != "hr" or request.sort_report):
+        raise RequestValidationError("复审仅适用于 --metric hr 普通检查")
     ctx = _context(context)
     if request.sort_report:
         if request.sort_output is None:
@@ -1146,6 +1366,8 @@ def run_check(request: CheckRequest, *, context: Optional[ExecutionContext] = No
             request.sort_output,
             request.issue_priority,
             source_root=source_root,
+            metric=request.metric,
+            rule_file=request.rule_file,
         )
         sort_artifacts = (
             request.sort_output / "normal_files.csv",
@@ -1160,6 +1382,15 @@ def run_check(request: CheckRequest, *, context: Optional[ExecutionContext] = No
     scene_pattern = _compile_scene_regex(request.scene_regex)
     base = target.parent if target.is_file() else target
     files = _discover_check_inputs(target)
+    if request.review_path:
+        files = [path for path in files if path.resolve() != request.review_path.resolve()]
+    if request.output_path:
+        outputs = {
+            request.output_path.resolve(),
+            _compact_report_path(request.output_path).resolve(),
+        }
+        if any(path.resolve() in outputs and not _is_check_report_csv(path) for path in files):
+            raise RequestValidationError("检查报告路径与原始 CSV 冲突")
     checks = (
         set(request.checks.split(","))
         if request.checks
@@ -1278,9 +1509,18 @@ def run_check(request: CheckRequest, *, context: Optional[ExecutionContext] = No
                 request.ref_hr_column if (request.checks is None or "ref" in checks) else None,
                 request.ref_spo2_column if (request.checks is None or "ref" in checks) else None,
             )
-            if mismatch:
+            if (
+                mismatch
+                and request.checks is not None
+                and len(checks) == 1
+                and not request.accuracy_enabled
+                and not request.timestamp_column
+                and not ({"ref"} & checks)
+            ):
                 return (
-                    ItemResult(ItemStatus.SKIP, str(path), reason=mismatch),
+                    ItemResult(
+                        ItemStatus.SKIP, str(path), reason=mismatch, category="MISSING_COLUMN"
+                    ),
                     None,
                     None,
                     None,
@@ -1294,21 +1534,31 @@ def run_check(request: CheckRequest, *, context: Optional[ExecutionContext] = No
                 scene=scene,
                 name=name,
                 hand=hand,
+                metric=request.metric,
+                inclusive=request.accuracy_inclusive,
+                thresholds=request.accuracy_custom_thresholds,
             )
             # Keep the local name for report code readable while all column
             # resolution now goes through the file-scoped context.
             frame = file_context.frame
-            if "range" in checks:
+            if mismatch:
+                report.results.append(Finding("输入字段", False, mismatch, status="MISSING"))
+            if "range" in checks and (
+                not mismatch or file_context.data_columns or file_context.excluded_zero_data_columns
+            ):
                 report.results.append(checker.check_data_range(frame, request.range_ratio))
-            if "frame" in checks:
+            if "frame" in checks and (file_context.frame_column or not mismatch):
                 report.results.append(checker.check_frame_completeness(frame, request.frame_ratio))
-            if "center" in checks:
+            if "center" in checks and (
+                not mismatch or file_context.data_columns or file_context.excluded_zero_data_columns
+            ):
                 report.results.append(checker.check_data_centering(frame, request.center_ratio))
-            if "agc" in checks:
+            if "agc" in checks and (not mismatch or file_context.agc_columns):
                 report.results.append(checker.check_agc_changes(frame))
             timestamp_result = None
             timestamp_intervals = None
-            if request.timestamp_column:
+            timestamp_error = ""
+            if request.timestamp_column and request.timestamp_column in frame:
                 timestamp_intervals, timestamp_error = file_context.timestamp_analysis(
                     request.timestamp_column
                 )
@@ -1327,24 +1577,70 @@ def run_check(request: CheckRequest, *, context: Optional[ExecutionContext] = No
             sample_positions = np.empty(0, dtype=np.int64)
             sampling_online = request.accuracy_online_column or "ALGO_RESULT0"
             sampling_rate = request.ref_sample_rate
-            if timestamp_result is not None and timestamp_result.status == "FAIL":
+            if (
+                timestamp_intervals is None
+                and timestamp_result
+                and timestamp_result.failed
+                and request.timestamp_column
+                and not timestamp_error
+            ):
                 from health_tools.core.check_sampling import predict_sample_rate_from_timestamp
 
-                predicted_rate = predict_sample_rate_from_timestamp(
-                    frame,
-                    timestamp_column=request.timestamp_column or "",
-                    intervals_ms=timestamp_intervals,
+                sampling_rate = (
+                    predict_sample_rate_from_timestamp(
+                        frame, timestamp_column=request.timestamp_column
+                    )
+                    or sampling_rate
                 )
-                if predicted_rate is not None:
-                    sampling_rate = float(predicted_rate)
-            if (
-                ref_enabled and (request.ref_hr_column or request.ref_spo2_column)
-            ) or request.accuracy_enabled:
+            if not request.timestamp_column and "TimeStamp" in frame:
+                timestamp_intervals, _ = file_context.timestamp_analysis("TimeStamp")
+            report.evidence = rate_evidence(frame, timestamp_intervals, file_context.frame_column)
+            if mismatch:
+                report.evidence.update(reason_code="MISSING_COLUMN", reason=mismatch)
+            detected = report.evidence["detected_hz"]
+            if detected and detected.is_integer():
+                sampling_rate = detected
+            column = (
+                request.ref_hr_column
+                or request.ref_spo2_column
+                or (request.accuracy_ref_column if request.accuracy_enabled else None)
+            )
+            if column and column in frame:
+                values = pd.to_numeric(frame[column], errors="coerce")
+                report.evidence.update(
+                    reference_column=column,
+                    reference_count=int((np.isfinite(values) & values.ne(0)).sum()),
+                    raw_count=len(frame),
+                )
+            if request.metric == "spo2" or request.ref_spo2_column:
+                report.results.append(
+                    Finding("血氧金标", True, "暂不评价", status="NOT_APPLICABLE")
+                )
+            needs_anchor = (ref_enabled and request.ref_hr_column) or request.accuracy_enabled
+            needed = [sampling_online, request.timestamp_column or "TimeStamp"]
+            if request.accuracy_enabled:
+                needed.append(request.accuracy_ref_column or "REF_RESULT0")
+            if ref_enabled and request.ref_hr_column:
+                needed.append(request.ref_hr_column)
+            missing = [col for col in needed if col not in frame]
+            if needs_anchor and missing:
+                report.evidence.update(
+                    reason_code="MISSING_COLUMN", reason="缺少秒采样列: " + ", ".join(missing)
+                )
+            elif needs_anchor:
                 sample_positions = file_context.sample_positions(
                     sample_rate=sampling_rate, online_column=sampling_online
                 )
+                if not len(sample_positions):
+                    report.evidence.update(
+                        reason_code="NO_SAMPLE_ANCHOR", reason=f"{sampling_online} 无有效采样起点"
+                    )
             evidence_frame = None
-            if ref_enabled and request.ref_hr_column:
+            if ref_enabled and request.ref_hr_column and not len(sample_positions):
+                report.results.append(
+                    Finding("心率金标", False, report.evidence["reason"], status="MISSING")
+                )
+            if ref_enabled and request.ref_hr_column and len(sample_positions):
                 reference_frame = file_context.sample_frame(
                     positions=sample_positions,
                     sample_rate=sampling_rate,
@@ -1364,27 +1660,19 @@ def run_check(request: CheckRequest, *, context: Optional[ExecutionContext] = No
                         request.ref_warning_seconds,
                     )
                 )
-            if ref_enabled and request.ref_spo2_column:
-                reference_frame = file_context.sample_frame(
-                    positions=sample_positions,
-                    sample_rate=sampling_rate,
-                    timestamp_column=request.timestamp_column or "TimeStamp",
-                    ref_column=request.ref_spo2_column,
-                    online_column=sampling_online,
-                    comp_column=request.accuracy_comp_column,
-                )
-                report.results.append(
-                    checker.check_reference_data(
-                        reference_frame.rename(columns={"ref": request.ref_spo2_column}),
-                        request.ref_spo2_column,
-                        "spo2",
-                        1.0,
-                        request.ref_stale_seconds,
-                        request.ref_step_threshold,
-                        request.ref_warning_seconds,
-                    )
-                )
-            if "ipd" in checks and chip.startswith("gh3036"):
+                candidate = report.results[-1]
+                if candidate.status == "PASS" and candidate.intervals:
+                    candidate.status = "WARNING"
+                    candidate.summary = "参考缺失"
+                if candidate.status in {"WARNING", "FAIL"}:
+                    candidate.status = "WARNING"
+                    candidate.passed = True
+                    candidate.summary = "待复审：" + candidate.summary
+            if (
+                "ipd" in checks
+                and chip.startswith("gh3036")
+                and (not mismatch or (file_context.data_columns and file_context.ipd_columns))
+            ):
                 ipd_result = checker.check_ipd_conversion(frame, request.ipd_ratio)
                 report.results.append(ipd_result)
                 if ipd_result.failed:
@@ -1393,45 +1681,67 @@ def run_check(request: CheckRequest, *, context: Optional[ExecutionContext] = No
                     ipd_detail = None
             else:
                 ipd_detail = None
-            if "acc" in checks:
+            if "acc" in checks and (file_context.acc_columns or not mismatch):
                 acc = checker.check_acc_anomaly(frame, include_single_axis=request.acc_axis)
                 acc.file_path = path
                 report.results.append(checker.build_acc_result(acc, request.acc_ratio))
             else:
                 acc = None
-            if request.accuracy_enabled:
+            collect_events(report, file_context, request, sample_positions, acc)
+            excluded = apply_reviews(report, relative_path, reviews)
+            if request.accuracy_enabled and not len(sample_positions):
+                report.accuracy_result = CheckAccuracyResult(online={"samples": 0})
+                report.accuracy_methods = tuple(_resolve_accuracy_methods(request))
+            elif request.accuracy_enabled:
                 from health_tools.core.check_accuracy import calculate_check_accuracy
                 from health_tools.models.rules import CheckAccuracyRule
 
                 accuracy_methods = _resolve_accuracy_methods(request)
-                accuracy_frame = file_context.sample_frame(
-                    positions=sample_positions,
-                    sample_rate=sampling_rate,
-                    timestamp_column=request.timestamp_column or "TimeStamp",
+                config = CheckAccuracyRule(
+                    enabled=True,
                     ref_column=request.accuracy_ref_column or "REF_RESULT0",
                     online_column=request.accuracy_online_column or "ALGO_RESULT0",
                     comp_column=request.accuracy_comp_column,
+                    methods=tuple(accuracy_methods),
+                    thresholds=tuple(dict(item) for item in request.accuracy_custom_thresholds),
+                    inclusive=request.accuracy_inclusive,
+                    marks=tuple(request.accuracy_marks),
                 )
-                report.accuracy_result = calculate_check_accuracy(
-                    accuracy_frame.rename(
+                if request.metric:
+                    # 与 evaluate 同口径，秒采样只用于金标筛查。
+                    ref = pd.to_numeric(frame[config.ref_column], errors="coerce")
+                    accuracy_frame = frame.loc[ref.notna() & ref.ne(0)]
+                else:
+                    accuracy_frame = file_context.sample_frame(
+                        positions=sample_positions,
+                        sample_rate=sampling_rate,
+                        timestamp_column=request.timestamp_column or "TimeStamp",
+                        ref_column=config.ref_column,
+                        online_column=config.online_column,
+                        comp_column=config.comp_column,
+                    ).rename(
                         columns={
-                            "ref": request.accuracy_ref_column or "REF_RESULT0",
-                            "online": request.accuracy_online_column or "ALGO_RESULT0",
-                            "comp": request.accuracy_comp_column or "__comp__",
+                            "ref": config.ref_column,
+                            "online": config.online_column,
+                            "comp": config.comp_column or "__comp__",
                         }
-                    ),
-                    CheckAccuracyRule(
-                        enabled=True,
-                        ref_column=request.accuracy_ref_column or "REF_RESULT0",
-                        online_column=request.accuracy_online_column or "ALGO_RESULT0",
-                        comp_column=request.accuracy_comp_column,
-                        methods=tuple(accuracy_methods),
-                        thresholds=tuple(dict(item) for item in request.accuracy_custom_thresholds),
-                        inclusive=request.accuracy_inclusive,
-                        marks=tuple(request.accuracy_marks),
-                    ),
-                )
+                    )
+                report.accuracy_result = calculate_check_accuracy(accuracy_frame, config)
+                if reviews and request.metric == "hr":
+                    keep = np.ones(len(frame), dtype=bool)
+                    for start, end in excluded:
+                        keep[start:end] = False
+                    report.reviewed_accuracy = calculate_check_accuracy(
+                        accuracy_frame.loc[frame.index[keep].intersection(accuracy_frame.index)],
+                        config,
+                    )
                 report.accuracy_methods = tuple(accuracy_methods)
+            if (
+                report.accuracy_result
+                and not (report.accuracy_result.online or {}).get("samples")
+                and "reason_code" not in report.evidence
+            ):
+                report.evidence.update(reason_code="NO_VALID_PAIRS", reason="无有效配对")
             reference_abnormal = any(
                 result.name in {"心率金标", "血氧金标"} and result.status in {"WARNING", "FAIL"}
                 for result in report.results
@@ -1448,7 +1758,12 @@ def run_check(request: CheckRequest, *, context: Optional[ExecutionContext] = No
                     online_column=sampling_online,
                     comp_column=request.accuracy_comp_column,
                 )
-            return ItemResult(ItemStatus.OK, str(path)), report, acc, ipd_detail, evidence_frame
+            item = (
+                ItemResult(ItemStatus.SKIP, str(path), reason=mismatch, category="MISSING_COLUMN")
+                if mismatch
+                else ItemResult(ItemStatus.OK, str(path))
+            )
+            return item, report, acc, ipd_detail, evidence_frame
         except Exception as exc:
             return (
                 ItemResult(
@@ -1580,13 +1895,71 @@ def run_check(request: CheckRequest, *, context: Optional[ExecutionContext] = No
     report_path = request.output_path or (
         target.parent / "check_report.csv" if target.is_file() else target / "check_report.csv"
     )
+    rows = _report_rows_for_xlsx(
+        reports, acc_reports, base, request.acc_axis, items, request.issue_priority
+    )
+    compact_rows = _compact_rows_for_xlsx(reports, base)
+    refs: Dict[str, List[str]] = {}
+    for index, detail_row in enumerate(compact_rows, 1):
+        detail_row["明细编号"] = f"D{index}"
+        detail_row["metric"] = request.metric or ""
+        refs.setdefault(str(detail_row["文件相对路径"]), []).append(f"D{index}")
+    leading = (
+        "文件名",
+        "芯片",
+        "execution_status",
+        "quality_status",
+        "主要异常项",
+        "全部异常项",
+        "review_status",
+        "run_hz",
+        "总异常(结果)",
+        "reason_code",
+        "reason",
+    )
+    for index, row in enumerate(rows):
+        relative = str(row["文件相对路径"])
+        row["test_id"] = relative
+        if row.get("execution_status") != "completed" and relative not in refs:
+            detail_id = f"D{len(compact_rows)+1}"
+            refs[relative] = [detail_id]
+            compact_rows.append(
+                {
+                    "文件名": row["文件名"],
+                    "文件相对路径": relative,
+                    "检查项": "执行状态",
+                    "状态": {"partial": "MISSING", "error": "ERROR", "skipped": "NOT_RUN"}.get(
+                        str(row["execution_status"]), "NOT_RUN"
+                    ),
+                    "说明": row.get("reason", ""),
+                    "明细编号": detail_id,
+                    "metric": request.metric or "",
+                }
+            )
+        rows[index] = row = {**{key: row.get(key, "") for key in leading}, **row}
+        row["明细编号"] = ",".join(refs.get(relative, []))
+        row["metric"] = request.metric or ""
+        try:
+            row["sha256"] = digest(base / relative)
+        except OSError:
+            row["sha256"] = ""
+    from health_tools.api.check_evidence import link_preflight
+
+    link_preflight(request.preflight_manifest, rows, request.metric)
+    if reviews:
+        matched = {
+            (_relative_path(report.file_path, base), event["event_id"])
+            for report in reports
+            for event in report.events
+            if "review" in event
+        }
+        hashes = {row["文件相对路径"]: row["sha256"] for row in rows}
+        for key, review in reviews.items():
+            if key not in matched or hashes.get(key[0]) != review["sha256"]:
+                raise RequestValidationError(f"复审事件或输入 SHA-256 不匹配: {key}")
     if _is_xlsx_report(report_path):
         from health_tools.utils.check_xlsx import write_check_workbook
 
-        rows = _report_rows_for_xlsx(
-            reports, acc_reports, base, request.acc_axis, items, request.issue_priority
-        )
-        compact_rows = _compact_rows_for_xlsx(reports, base)
         write_check_workbook(
             report_path,
             rows,
@@ -1600,20 +1973,27 @@ def run_check(request: CheckRequest, *, context: Optional[ExecutionContext] = No
         compact_report_path = None
         artifacts = [report_path]
     else:
-        _save_report(
-            reports,
-            acc_reports,
-            report_path,
-            base,
-            request.acc_axis,
-            items,
-            request.issue_priority,
-        )
         compact_report_path = _compact_report_path(report_path)
-        _save_compact_report(reports, compact_report_path, base)
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        for dest, records, columns in (
+            (report_path, rows, list(dict.fromkeys(k for row in rows for k in row))),
+            (compact_report_path, compact_rows, COMPACT_HEADER),
+        ):
+            with dest.open("w", newline="", encoding="utf-8-sig") as stream:
+                writer = csv.DictWriter(stream, fieldnames=columns)
+                writer.writeheader()
+                writer.writerows(records)
         artifacts = [report_path, compact_report_path]
+    input_paths = {p.resolve() for p in files} if ipd_details else set()
     for path, frame in ipd_details.items():
-        detail = report_path.parent / f"ipd_detail_{path.stem}.csv"
+        detail = (
+            report_path.parent
+            / Path(_relative_path(path, base)).parent
+            / f"ipd_detail_{path.stem}.csv"
+        )
+        detail.parent.mkdir(parents=True, exist_ok=True)
+        if detail.resolve() in input_paths:
+            raise RequestValidationError(f"Ipd 明细路径与输入冲突: {detail}")
         frame.to_csv(detail, index=False, encoding="utf-8-sig")
         artifacts.append(detail)
     reference_detail_paths = []
@@ -1627,8 +2007,15 @@ def run_check(request: CheckRequest, *, context: Optional[ExecutionContext] = No
             frame.to_csv(destination, index=False, encoding="utf-8-sig")
             reference_detail_paths.append(destination)
             artifacts.append(destination)
+    summary = report_path.with_name(report_path.stem + "_summary.json")
+    events = save_summary(summary, request, rows, compact_rows, reports, base, artifacts)
+    artifacts.append(summary)
     return CheckResult(
         _batch("check", items, artifacts),
+        summary_path=summary,
+        rows=tuple(rows),
+        details=tuple(compact_rows),
+        events=events,
         report_path=report_path,
         compact_report_path=compact_report_path,
         reference_detail_paths=tuple(reference_detail_paths),

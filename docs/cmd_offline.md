@@ -330,3 +330,11 @@ td 使用 `chl0_tdrvalue` 和外部配置中的二次曲线。第二分支需显
 TEE 各版本使用独立的临时输入副本。tee.json 的 argv 记录规划参数，executed_argv
 记录实际调用，inputs、config_sha256、net_sha256 和 exe_sha256 记录来源。
 sta_sections 按相对路径和分节保留原始汇总行，避免将不同版本、不同分箱表混为一项。
+
+
+### TEE 的采样率核对
+
+TEE 模式从 CSV 前两行识别 `TimeStamp`，有 `FRAME_ID` 时优先使用连续帧间隔。多频率分目录运行，按版本分别核对
+`raw_fs`。检测值与参数不符、频率冲突或无法表示时，仅暂停该组，原因见 `tee.json`。先核对库支持范围，
+再使用 `--dry-run --tee-set raw_fs=50` 预览已确认的 50 Hz 数据。清单分别保留原配置、计划值、实际命令与产物，
+预览或失败时 `run_hz` 留空。没有采样依据时不能把默认值当成实测值。

@@ -730,14 +730,14 @@ class TestCheckResultStatus:
         assert "首帧 10 非起始帧 0" in result.summary
         assert "丢包 2 帧" in result.summary
 
-    def test_file_total_status_treats_warning_as_pass(self, checker):
+    def test_file_total_status_preserves_warning(self, checker):
         df = pd.DataFrame({"FRAME_ID": list(range(50)) + list(range(51, 100))})
         warning = checker.check_frame_completeness(df, threshold_ratio=1)
         fail = checker.check_frame_completeness(df, threshold_ratio=0.5)
 
         warning_report = FileCheckReport(file_path=Path("warning.csv"), chip="gh3220")
         warning_report.results.append(warning)
-        assert warning_report.total_status == "PASS"
+        assert warning_report.total_status == "WARNING"
 
         fail_report = FileCheckReport(file_path=Path("fail.csv"), chip="gh3220")
         fail_report.results.append(fail)
@@ -791,7 +791,7 @@ class TestCheckResultStatus:
         assert rows[1][:7] == [
             "data.csv",
             "gh3220",
-            "PASS",
+            "WARNING",
             "rest",
             "zhangsan",
             "left",

@@ -287,7 +287,7 @@ def test_check_report_places_scene_and_primary_issue_after_total(tmp_path) -> No
         "Online准确度样本数",
         "Online MAE",
     ]
-    assert row[header.index("Online ±5BPM准确度")] == "66.67%"
+    assert row[header.index("Online 绝对误差<5准确度")] == "66.67%"
     assert header[-1] == "文件相对路径"
 
 
@@ -302,7 +302,8 @@ def test_check_report_includes_skipped_and_failed_items_with_reason_only(tmp_pat
 
     with output.open(newline="", encoding="utf-8-sig") as handle:
         rows = list(csv.DictReader(handle))
-    assert [row["总异常(结果)"] for row in rows] == ["SKIP", "FAIL"]
+    assert [row["总异常(结果)"] for row in rows] == ["UNKNOWN", "UNKNOWN"]
+    assert [row["execution_status"] for row in rows] == ["skipped", "error"]
     assert rows[0]["主要异常项"] == "跳过：无法识别芯片"
     assert rows[1]["主要异常项"] == "失败：处理失败"
     assert rows[0]["芯片"] == ""
@@ -350,7 +351,7 @@ def test_compact_report_includes_accuracy_mark_details(tmp_path) -> None:
     assert rows[0]["检查项"] == "准确度标定"
     assert rows[0]["状态"] == "WARNING"
     assert rows[0]["说明"] == "Online准确度低"
-    assert rows[0]["准确度指标"] == "±5BPM"
+    assert rows[0]["准确度指标"] == "绝对误差<5"
 
 
 def test_compact_report_uses_declarative_ratio_value(tmp_path) -> None:
@@ -402,7 +403,7 @@ def test_check_report_uses_resolved_accuracy_methods(tmp_path) -> None:
         header = next(csv.reader(handle))
     assert "Online MAE" in header
     assert "Online相关系数" in header
-    assert "Online ±5BPM准确度" not in header
+    assert "Online 绝对误差<5准确度" not in header
 
 
 def test_check_report_uses_request_issue_priority_for_primary_issue(tmp_path) -> None:
@@ -454,9 +455,9 @@ def test_check_report_columns_follow_request_accuracy_thresholds(tmp_path) -> No
 
     with output.open(newline="", encoding="utf-8-sig") as handle:
         header = next(csv.reader(handle))
-    assert "Online ±3BPM准确度" in header
-    assert "Online ±6BPM准确度" in header
-    assert "Online ±5BPM准确度" not in header
+    assert "Online 绝对误差<3准确度" in header
+    assert "Online 绝对误差<6准确度" in header
+    assert "Online 绝对误差<5准确度" not in header
 
 
 def test_accuracy_mark_folds_single_condition_shorthand() -> None:

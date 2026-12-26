@@ -57,6 +57,25 @@ def _column_description(records: Sequence[AnalysisRecord]) -> str:
 
 
 def _check_summary(record: AnalysisRecord) -> str:
+    parts = [_quality_summary(record)]
+    features = record.features
+    if record.analysis_type == "spo2":
+        parts.append("血氧金标质量暂不评价")
+    elif features.get("review_status") == "pending" and "待复审" not in parts[0]:
+        parts.append("心率金标待复审")
+    if features.get("expected_hz"):
+        measured = features.get("detected_hz")
+        actual = features.get("run_hz")
+        parts.append(
+            f"理论 25 Hz，检测 {measured or '未知'} Hz（{features.get('rate_source') or '来源未知'}），跑库"
+            + (f" {actual} Hz" if actual else "未执行")
+        )
+        if measured and float(measured) != 25:
+            parts.append("偏离理论频率")
+    return "；".join(parts)
+
+
+def _quality_summary(record: AnalysisRecord) -> str:
     errors = record.features.get("stage_errors", {})
     if "check" in errors:
         return str(errors["check"])
@@ -67,6 +86,10 @@ def _check_summary(record: AnalysisRecord) -> str:
     if failures:
         return "检查失败：" + "、".join(failures)
     status = record.features.get("check_status")
+    if record.features.get("review_status") == "pending" and status != "FAIL":
+        return "心率金标待复审"
+    if status in {"WARNING", "UNKNOWN"}:
+        return "检查警告" if status == "WARNING" else "检查证据不足"
     if status == "PASS":
         return "检查通过"
     if status == "FAIL":
@@ -1413,7 +1436,7 @@ def write_ppt(
         }
         for record in records:
             slide = _duplicate_slide(prs, content)
-            check_lines = []
+            check_lines = [_check_summary(record)]
             check_metrics = record.features.get("check_channel_metrics", {})
             if isinstance(check_metrics, dict):
                 for channel, metrics in check_metrics.items():
@@ -1575,48 +1598,62 @@ def _fast_report_records(
         by_name.setdefault(normalized.lower(), []).append(path)
     records: List[AnalysisRecord] = []
     manifest_rows: List[Dict[str, str]] = []
-    with Path(check_report).open("r", newline="", encoding="utf-8-sig") as handle:
-        for row in csv.DictReader(handle):
-            file_name = (
-                row.get("文件相对路径") or row.get("文件名") or row.get("file") or ""
-            ).strip()
-            if not file_name:
-                continue
-            base = Path(file_name).name
-            stem_keys = {
-                base.lower(),
-                file_name.replace("\\", "_").replace("/", "_").lower(),
+    from health_tools.api.check_operation import read_check_report
+
+    _, total, details = read_check_report(Path(check_report))
+    for row in total or details:
+        file_name = (row.get("文件相对路径") or row.get("文件名") or row.get("file") or "").strip()
+        if not file_name:
+            continue
+        base = Path(file_name).name
+        stem_keys = {
+            base.lower(),
+            file_name.replace("\\", "_").replace("/", "_").lower(),
+        }
+        stem_keys.update(f"{key}_time" for key in tuple(stem_keys))
+        matches: List[Path] = []
+        for key in stem_keys:
+            matches.extend(by_name.get(key, []))
+        unique_matches = list(dict.fromkeys(matches))
+        primary = [path for path in unique_matches if not path.stem.lower().endswith("_time")]
+        secondary = [path for path in unique_matches if path.stem.lower().endswith("_time")]
+        figure = str(primary[0]) if len(primary) == 1 else None
+        secondary_figure = str(secondary[0]) if len(secondary) == 1 else None
+        reason = "" if figure else ("图片未匹配" if not unique_matches else "图片匹配歧义")
+        record = AnalysisRecord(
+            file=file_name,
+            source=file_name,
+            analysis_type=row.get("metric") or "hr",
+            features={
+                "check_status": row.get("总异常(结果)", "UNKNOWN"),
+                "review_status": row.get("review_status"),
+                **{k: row.get(k) for k in ("expected_hz", "detected_hz", "run_hz", "rate_source")},
+            },
+            conclusion="check 结果 " + str(row.get("总异常(结果)") or row.get("状态") or "UNKNOWN"),
+            figure=figure,
+            secondary_figure=secondary_figure,
+            notes=[
+                str(
+                    row.get("reason")
+                    or row.get("全部异常项")
+                    or row.get("说明")
+                    or row.get("总异常(说明)", "")
+                    or row.get("result", "")
+                    or ""
+                )
+            ],
+            warnings=[str(row.get("结果", "") or row.get("result", "") or "")],
+        )
+        records.append(record)
+        manifest_rows.append(
+            {
+                "file": file_name,
+                "figure": figure or "",
+                "secondary_figure": secondary_figure or "",
+                "status": "ok" if figure else "skipped",
+                "reason": reason,
             }
-            stem_keys.update(f"{key}_time" for key in tuple(stem_keys))
-            matches: List[Path] = []
-            for key in stem_keys:
-                matches.extend(by_name.get(key, []))
-            unique_matches = list(dict.fromkeys(matches))
-            primary = [path for path in unique_matches if not path.stem.lower().endswith("_time")]
-            secondary = [path for path in unique_matches if path.stem.lower().endswith("_time")]
-            figure = str(primary[0]) if len(primary) == 1 else None
-            secondary_figure = str(secondary[0]) if len(secondary) == 1 else None
-            reason = "" if figure else ("图片未匹配" if not unique_matches else "图片匹配歧义")
-            record = AnalysisRecord(
-                file=file_name,
-                source=file_name,
-                analysis_type="hr",
-                conclusion="check 结果",
-                figure=figure,
-                secondary_figure=secondary_figure,
-                notes=[str(row.get("总异常(说明)", "") or row.get("result", "") or "")],
-                warnings=[str(row.get("结果", "") or row.get("result", "") or "")],
-            )
-            records.append(record)
-            manifest_rows.append(
-                {
-                    "file": file_name,
-                    "figure": figure or "",
-                    "secondary_figure": secondary_figure or "",
-                    "status": "ok" if figure else "skipped",
-                    "reason": reason,
-                }
-            )
+        )
     output_dir.mkdir(parents=True, exist_ok=True)
     manifest = output_dir / "fast_report_manifest.csv"
     with manifest.open("w", newline="", encoding="utf-8") as handle:

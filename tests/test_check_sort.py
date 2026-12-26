@@ -60,7 +60,7 @@ def test_check_report_header_detection_ignores_file_name(tmp_path):
     assert _discover_check_inputs(tmp_path) == sorted([compact, full, source])
 
 
-def test_sort_report_moves_files_and_keeps_relative_paths(tmp_path):
+def test_sort_report_copies_files_and_keeps_relative_paths(tmp_path):
     src = tmp_path / "src"
     src.mkdir()
     (src / "ok.csv").write_text("ok", encoding="utf-8")
@@ -84,15 +84,15 @@ def test_sort_report_moves_files_and_keeps_relative_paths(tmp_path):
     assert (output / "abnormal" / "total_fail" / "sub" / "bad.csv").read_text(
         encoding="utf-8"
     ) == "bad"
-    assert not (src / "ok.csv").exists()
-    assert not (src / "sub" / "bad.csv").exists()
+    assert (src / "ok.csv").exists()
+    assert (src / "sub" / "bad.csv").exists()
 
     normal_rows = _read_csv(output / "normal_files.csv")
     abnormal_rows = _read_csv(output / "abnormal_files.csv")
     assert normal_rows[1][0:2] == ["ok.csv", "ok.csv"]
-    assert normal_rows[1][3] == "已移动"
+    assert normal_rows[1][3] == "已复制"
     assert abnormal_rows[1][0:2] == ["bad.csv", "sub/bad.csv"]
-    assert abnormal_rows[1][3] == "已移动"
+    assert abnormal_rows[1][3] == "已复制"
     assert abnormal_rows[1][5] == "total_fail"
 
 
@@ -297,9 +297,8 @@ def test_sort_report_uses_priority_and_separates_acc_status(tmp_path):
         "acc_warning": 1,
         "timestamp": 1,
         "center": 1,
-        "reference": 1,
         "frame_warning": 1,
-        "agc": 1,
+        "agc": 2,
         "ipd": 1,
         "normal": 1,
         "skipped": 0,
@@ -311,11 +310,11 @@ def test_sort_report_uses_priority_and_separates_acc_status(tmp_path):
         "acc_warning": paths[3],
         "timestamp": paths[4],
         "center": paths[5],
-        "reference": paths[6],
         "frame_warning": paths[7],
         "agc": paths[8],
         "ipd": paths[9],
     }
+    assert (tmp_path / "sorted" / "abnormal" / "agc" / paths[6]).exists()
     for category, relative in expected.items():
         assert (tmp_path / "sorted" / "abnormal" / category / relative).exists()
         assert (tmp_path / "sorted" / "abnormal_files.csv").exists()
@@ -370,7 +369,7 @@ def test_api_sort_report_accepts_custom_issue_priority(tmp_path):
     assert (tmp_path / "sorted/abnormal/range/nested/sample.csv").exists()
 
 
-def test_sort_report_places_reference_fail_before_ipd(tmp_path):
+def test_sort_report_keeps_ipd_failure_during_reference_review(tmp_path):
     src = tmp_path / "src"
     source = src / "nested" / "sample.csv"
     source.parent.mkdir(parents=True)
@@ -392,8 +391,8 @@ def test_sort_report_places_reference_fail_before_ipd(tmp_path):
 
     stats = _sort_report(report, tmp_path / "sorted")
 
-    assert stats == {"reference": 1, "skipped": 0}
-    assert (tmp_path / "sorted/abnormal/reference/nested/sample.csv").exists()
+    assert stats == {"ipd": 1, "skipped": 0}
+    assert (tmp_path / "sorted/abnormal/ipd/nested/sample.csv").exists()
 
 
 def test_sort_report_uses_unknown_failed_check_name_as_category(tmp_path):
@@ -476,7 +475,7 @@ def test_sort_report_places_unclassified_total_failure_last(tmp_path):
     stats = _sort_report(report, tmp_path / "sorted")
 
     assert stats == {"total_fail": 1, "skipped": 0}
-    assert not source.exists()
+    assert source.exists()
     assert (tmp_path / "sorted/abnormal/total_fail/sample.csv").exists()
 
 
@@ -776,7 +775,7 @@ def test_run_check_uses_input_directory_as_source_root_for_xlsx_report(tmp_path)
     )
 
     assert result.sort_counts == {"normal": 1, "skipped": 0}
-    assert not source.exists()
+    assert source.exists()
     assert (output / "normal" / "静息" / "中文样本.csv").read_text(encoding="utf-8") == "中文数据"
 
 
@@ -892,7 +891,7 @@ def test_check_cli_without_input_uses_explicit_report_parent_as_source_root(tmp_
     )
 
     assert result.exit_code == 0, result.output
-    assert not source.exists()
+    assert source.exists()
     assert Path("sorted/normal/sample.csv").read_text(encoding="utf-8") == "data"
 
 
@@ -1045,11 +1044,11 @@ def test_sort_moves_in_base_source_symlink_without_moving_its_target(tmp_path):
 
     moved_link = output / "normal" / "link.csv"
     assert stats == {"normal": 1, "skipped": 0}
-    assert moved_link.is_symlink()
+    assert not moved_link.is_symlink()
     assert moved_link.read_text(encoding="utf-8") == "target"
     assert target.read_text(encoding="utf-8") == "target"
-    assert not source_link.exists()
-    assert not source_link.is_symlink()
+    assert source_link.exists()
+    assert source_link.is_symlink()
 
 
 def test_sort_rejects_corrupt_xlsx_report_with_actionable_message(tmp_path):
@@ -1154,7 +1153,7 @@ def test_sort_accepts_uppercase_csv_suffix(tmp_path):
     ) == "bad"
 
 
-@pytest.mark.parametrize("suffix", [".xls", ".json"])
+@pytest.mark.parametrize("suffix", [".xls", ".txt"])
 def test_sort_rejects_unsupported_report_suffix(tmp_path, suffix):
     report = tmp_path / f"check_report{suffix}"
     report.write_bytes(b"unsupported")

@@ -17,6 +17,9 @@ ghealth_tool check --sort --sort-output <output_dir> [--report <report.csv 或 r
 | `-i/--input` | 普通检查模式为输入 CSV 文件或目录（必需）；分拣模式下为源 CSV 根目录 |
 | `-r/--rule` | check 规则文件路径或内置规则名；支持用户规则目录、包内规则和绝对路径 |
 | `-c/--chip` | 芯片型号，不指定则尝试从 CSV info 行自动识别 |
+| `--metric` | 指标 hr 或 spo2，与规则声明保持一致 |
+| `--preflight-manifest` | 按指标、相对路径和 SHA-256 关联预检 manifest.json 的测试编号、分段诊断、参考映射与 mapping_check 证据表 |
+| `--review` | 心率人工复审 CSV，须同时指定心率指标 |
 | `--checks` | 指定检查项：`range,ipd,frame,center,acc,agc,ref`。不指定规则文件时默认执行 `range,ipd,frame,center,acc,agc`；`ref` 仅在显式指定且提供金标列时执行。使用 `-r` 时按规则文件中的 `checks` 声明执行 |
 | `--tolerance` | Ipd 转换误差容忍度，单位 pA，默认 50 |
 | `--static-min` | ACC 静止检测最小连续帧数，默认 5 |
@@ -32,16 +35,16 @@ ghealth_tool check --sort --sort-output <output_dir> [--report <report.csv 或 r
 | `--timestamp-fail-ratio` | 时间戳异常间隔允许比例，默认 1% |
 | `--timestamp-base-ms` | 指定期望相邻时间戳间隔（毫秒）；统计基准相对它偏差超过 20% 时为 FAIL |
 | `--ref-hr-column` | 指定心率金标列名；指定后启用心率金标检查 |
-| `--ref-spo2-column` | 指定血氧金标列名；指定后启用血氧金标检查 |
+| `--ref-spo2-column` | 指定血氧金标列名；仅用于字段识别、覆盖及配对 |
 | `--ref-sample-rate` | 金标采样率（Hz），默认 25 |
 | `--ref-stale-seconds` | 金标连续不变判定时长（秒），默认 5 |
 | `--ref-step-threshold` | 金标相邻值阶跃阈值，默认 8；绝对变化严格大于该值判定阶跃 |
-| `--ref-warning-seconds` | 金标异常起始警告窗口（秒），默认 10；窗口内异常为 WARNING，窗口外异常为 FAIL |
+| `--ref-warning-seconds` | 金标异常起始警告窗口（秒），默认 10；候选均须人工复审 |
 | `--reference-detail-output` | 输出金标异常文件的秒采样 `time,ref,online,comp` 证据 CSV 目录 |
 | `--scene-regex` | 按文件相对路径提取场景；正则需包含 `(?P<scene>...)`，可包含 `(?P<name>...)` 和 `(?P<hand>...)`，未匹配或可选组缺失时为 `default` |
 | `-o/--output` | 检查报告输出路径，支持 .csv 或 .xlsx；.xlsx 时生成多工作表报告且不生成报告 CSV，默认 `<path>/check_report.csv` |
 | `--sort` | 读取已有 `.csv` 或 `.xlsx` 检查报告并分拣正常/异常源文件；不会重新检查 |
-| `--report` | 分拣使用的检查报告路径，支持 `.csv` 或 `.xlsx` |
+| `--report` | 分拣使用的检查报告路径，支持 `.csv`、`.xlsx` 或摘要 JSON |
 | `--sort-output` | 分拣输出目录 |
 | `-w/--workers` | 请求的并行线程数，默认 1；文件检查线程最多为 32 个。未指定时单线程处理，适合大型 CSV；显式指定大于 1 的值才启用并行 |
 | `-v/--verbose` | 显示失败/跳过文件明细和检查项详情 |
@@ -70,7 +73,7 @@ issue_priority: [accuracy, frame_warning]
 
 ### XLSX 报告
 
-`-o/--output` 后缀为 `.xlsx` 时只生成一个多工作表工作簿，包含 `总表`、`分类说明`、
+`-o/--output` 后缀为 `.xlsx` 时生成摘要 JSON 和一个多工作表工作簿，包含 `总表`、`分类说明`、
 按异常优先级排列的异常分类表、最后一张 `精简总表`；不再生成 CSV 报告
 （`check_report.csv` 与 `check_report_compact.csv` 均不会出现）。分类说明列为
 `优先级`、`异常类别`、`文件数`、`占比`、`判断条件`、`场景分类占比`、`人员占比`、
@@ -95,7 +98,7 @@ python tests/benchmarks/bench_check_performance.py --files 100,500,1000 --worker
 - 同目录生成精简报告，文件名在完整报告主名后追加 `_compact`（例如 `custom.csv` 对应 `custom_compact.csv`），仅保留 `WARNING`/`FAIL` 检查项的通道长表，便于后续分析程序直接读取。所有占比统一按百分比显示并保留两位小数（如 `16.00%`）；ACC 行同时包含异常帧数和总帧数。AGC 证据同时包含变化次数、有效相邻对数和变化占比，避免用 PPG 通道样本数误算调光比例。
 - 完整报告中的 ACC 异常帧列表以文本形式写入（前置 `'`），避免 Excel 自动识别为货币或科学计数格式；金标异常时间戳使用普通整数文本显示。
 - 完整报告和对应的 `_compact` 精简报告均在 `场景分类` 后包含 `姓名`、`手别` 列；未指定正则、未匹配或可选命名组缺失时显示 `default`。分拣清单继续保留 `场景分类` 列。
-- 主报告在 `总异常(结果)` 后依次追加 `场景分类`、`姓名`、`手别`、`主要异常项`，以及 Online/Comp 对 Ref 的准确度样本数、MAE、RMSE、相关系数和各个 `within_N` 百分比列。准确度列缺失时输出 `-`；配置已启用但没有有效样本时样本数为 `0`、指标为 `-`，不把缺列误报为 0%。
+- 仅启用准确度后显示 Online准确度样本数、Comp准确度样本数及相应指标。无有效配对时样本数为 0、误差为空，并记录原因。
 - Online/Comp 准确度沿用 offline 的共同有效边界规则：三列共同确定首尾边界，边界内 0 保留，NaN/Inf 在比较时过滤；全 0 Comp 不参与 Comp vs Ref。
 - 准确度是否启用、列名、指标、阈值、边界和标定优先级全部由 `-r/--rule` 的 `accuracy` 块声明；CLI 不再提供准确度策略参数。未加载规则文件时不执行准确度统计。
 
@@ -123,22 +126,10 @@ python tests/benchmarks/bench_check_performance.py --files 100,500,1000 --worker
 `left / right` 计算；二元运算必须提供 `right`，指标缺失或比例除数为 0 时不命中。
 mark 引用的指标必须由 `accuracy.methods` 或非空 `accuracy.thresholds` 项声明；旧的
 `comparison/metric/min/min_gap` 格式不兼容，校验时会直接报错。多条 mark 按 YAML 顺序匹配，
-第一条命中项决定主要异常说明和分拣目录。
+第一条命中项决定主要异常说明和分拣目录，并写入 `准确度标定分类` 和 `准确度标定说明`。
+`accuracy.comp_column` 可以省略。未找到对应列时不计算 Comp 指标。
 
-启用准确度时，`check_report.csv` 的列顺序固定为：文件名、芯片、`总异常(结果)`、场景分类、姓名、手别、主要异常项；随后为每个
-`checks` 检查项的“状态/摘要”列，以及 ACC 证据列（启用 ACC 时）；最后部分的核心列顺序为：
-
-```text
-Online准确度样本数, Online MAE, Online RMSE, Online相关系数, Online ±5准确度, Online ±10准确度, Online ±15准确度,
-Comp准确度样本数, Comp MAE, Comp RMSE, Comp相关系数, Comp ±5准确度, Comp ±10准确度, Comp ±15准确度,
-准确度标定分类, 准确度标定说明,
-文件相对路径
-```
-
-实际启用的 `within_N` 方法会按规则顺序替换对应的 `±N` 列；未启用的方法不生成列。`主要异常项`
-只保留一个按异常优先级选出的中文摘要，例如 `帧不完整`、`首帧非0`、`Online ±5准确度低` 或
-`Online低于Comp 10个百分点`。`accuracy.comp_column` 可以省略；省略时不生成 Comp 指标，
-即使提供了 Comp 列但其有效样本全为 0，也会跳过 Comp vs Ref 统计。
+总表保留主要异常、全部异常项、待复审项及明细编号。分拣跳过未完成、未知和仅待复审的文件。
 
 ## 各检查项判断逻辑
 
@@ -205,53 +196,41 @@ Comp准确度样本数, Comp MAE, Comp RMSE, Comp相关系数, Comp ±5准确度
 
 指定 `--timestamp-base-ms` 时，还会比较统计基准与期望基准；相对偏差严格大于 `20%` 直接 `FAIL`，等于 `20%` 不失败。缺少指定时间戳列时文件会被跳过并记录列结构原因；时间戳无法解析、倒退或有效点不足时记为 `FAIL`。
 
-### 金标数据（`--ref-hr-column`、`--ref-spo2-column`）
+### 金标数据与人工复审
 
-只有显式指定对应列名时才会启动金标检查。指定 `--checks` 时使用 `ref` 检查项；未指定
-`--checks` 时，只要指定金标列名也会自动检查。
+独立检查可传 `--metric hr|spo2`，与 YAML 顶层 `metric` 冲突时拒绝执行。未指定时不从文件名或芯片推断指标。
+血氧仅核实字段、原始覆盖和有效配对，质量显示“暂不评价”。心率使用在线首个有效输出作为秒采样起点。
+缺起点记录 `NO_SAMPLE_ANCHOR`，保留原始覆盖。连续同值、阶跃或缺失候选只标为待复审，未确认时保留有效配对。
+显式指定指标时，准确度使用原始行配对，排除缺失和零参考；未指定指标的旧规则保留秒采样口径。
+血氧数值用 %、绝对误差用百分点，心率用 bpm。阈值按 `accuracy.inclusive` 显示 < 或 ≤。
 
-心率金标有效范围为 `30-240`，血氧金标有效范围为 `70-100`，边界值正常。`0` 表示当前
-时间没有金标数据，不参与范围、阶跃和静止判断；非零样本占比低于 `70%` 时金标异常。
-
-阶跃和静止是两种独立异常：
-
-- 阶跃：相邻有效金标值的绝对变化严格大于 `--ref-step-threshold`，默认 `8`。
-- 静止：原始高频数据先从 Online 首个有限非零值开始按采样率取每秒第一帧，再按秒样本判断；
-  连续相同有效值超过 `--ref-stale-seconds` 秒即异常。`TimeStamp`、Ref、Online、Comp
-  始终取同一原始行。该秒采样也用于 Online/Comp 准确度，逐帧完整性、范围、ACC 等检查不降采样。
-  若时间戳检查为 FAIL，则使用时间戳有效间隔中位数预测实际采样率进行抽样；时间戳正常时使用
-  指定的 `--ref-sample-rate`（默认 25 Hz）。
-
-任一条件异常都会使对应的“心率金标”或“血氧金标”检查项产生 `WARNING` 或 `FAIL`：异常发生在
-起始 `--ref-warning-seconds` 秒内时为 `WARNING`，只要有异常发生在窗口外则为 `FAIL`。主报告摘要会写明
-范围异常数、非零占比、阶跃次数和最长静止秒数；`check_report_compact.csv` 也会同步写入这些
-指标及阈值列。缺少指定金标列时文件会被跳过并记录列结构原因；金标列存在但没有有效数值时记为 `FAIL`。
-
-启用 `--reference-detail-output` 后，对金标检查为 `WARNING` 或 `FAIL` 的文件输出四列证据 CSV，目录
-结构镜像输入目录；已有目标文件不会覆盖。Online 没有有效非零起点时金标明确失败，并输出表头。
+首次运行从摘要的 `files[].events` 提取事件。复审后用相同参数增加 `--review review.csv`，另指定新输出路径。
+复审 CSV 的表头为 `文件相对路径,sha256,事件编号,结论,证据,复审人,时间`。事件编号取 `event_id`，结论用
+`confirmed` 或 `dismissed`。确认项才在 `reviewed_accuracy` 中排除，`accuracy` 保留原始结果。
+事件保留复审记录及从 0 起的原始行区间 `[start_row,end_row)`。未启用准确度时不计算两套指标。
 
 ## 检查结果
 
-每个检查项输出三态：
+`总异常(结果)` 与 `quality_status` 保持一致。
 
-- `PASS`：无异常。
-- `WARNING`：有异常，但异常比例不超过对应 `--*-ratio`；WARNING 仍表示文件存在数据问题。
-- `FAIL`：异常比例超过阈值，或缺少必要列、数据无法解析、时间戳倒退/基准偏差超限等硬性条件触发失败。
-
-比例阈值采用“**小于等于阈值为 WARNING，严格超过阈值为 FAIL**”。`总异常(结果)` 只输出 `PASS` 或 `FAIL`：单项全部为 PASS/WARNING 时总结果为 `PASS`，任意单项为 FAIL 时总结果为 `FAIL`。因此未被专门分拣规则捕获的 WARNING 文件（例如数据范围、时间戳、数据居中、金标或 Ipd WARNING）在默认 `--sort` 中会进入 `normal/`，需要重点关注精简报告中的 WARNING 行。
+每次写总表时同时写出同目录 `<stem>_summary.json`，包括版本、规则、输入 SHA-256、执行统计、逐项证据和产物清单。
+`execution_status` 分为 completed、partial、skipped、error。质量按 FAIL、UNKNOWN、WARNING、PASS 顺序聚合。
+必要项缺失或没有适用项时不判通过。退出码保留原有行为，批次验收需同时检查 `batch.execution`、`batch.quality` 和 `batch.pending`。
+比例严格超过阈值为 FAIL，有异常但未超过阈值为 WARNING。无分母时占比留空。
+时间戳检查基准与实测频率独立。摘要记录理论值、检测值、来源和备注，独立检查不填写实跑值。
 
 ## 分拣报告
 
-`--sort` 支持 `.csv` 和 `.xlsx` 检查报告，并且只读取已有报告，不会重新检查源 CSV。CSV
+`--sort` 支持 `.csv` 和 `.xlsx`，也支持摘要 JSON，并且只读取已有报告，不会重新检查源 CSV。CSV
 按表头读取；XLSX 只读取工作表名严格为 `总表` 的工作表，从第 1 行读取中文表头。报告必须
 使用检查报告的中文列名，至少包含 `文件名`、`总异常(结果)` 和 `文件相对路径`；两种格式使用
 完全相同的异常分类和优先级规则。按异常优先级为每个文件选择**唯一**分类；文件命中一个分类
-后只移动一次，并保留原始 `文件相对路径`：
+后只复制一次，并保留原始 `文件相对路径`：
 
 分拣模式下，`-i/--input` 是源 CSV 根目录，报告中的 `文件相对路径` 会在该目录下解析。若
 未提供 `-i`，则在报告文件所在目录（`report.parent`）下解析。报告放在数据根目录之外时，
 必须显式指定 `-i`；否则出现“源文件不存在”通常表示源根目录与报告中的相对路径不匹配，使用
-`-i` 指向实际源 CSV 根目录即可修正。分拣会移动源文件，不会重新检查，也不会覆盖目标目录中
+`-i` 指向实际源 CSV 根目录即可修正。分拣会复制源文件，不会重新检查，也不会覆盖目标目录中
 已有的同名文件。
 
 1. 按 `issue_priority` 顺序选择首个命中的类别；未配置时使用内置默认顺序：帧 FAIL、范围 FAIL、ACC FAIL、
@@ -262,7 +241,7 @@ Comp准确度样本数, Comp MAE, Comp RMSE, Comp相关系数, Comp ±5准确度
 3. 低优先级检查项分别进入自身目录，例如 `Ipd转换(结果)=FAIL` → `abnormal/ipd/`；扩展
    报告中的未知检查项使用检查项名称作为目录名。
 4. 旧报告只有 `总异常(结果)=FAIL`、没有失败单项时 → `abnormal/total_fail/`
-5. 其余文件（包括只有数据范围、时间戳、数据居中、金标或 Ipd WARNING 的文件）→ `normal/`
+5. 仅待复审、未知或未完成的文件跳过。其余未命中类别的完整文件进入 `normal/`。
 
 例如 `sub/a.csv` 被判定为帧不完整时，目标路径为 `abnormal/frame/sub/a.csv`。如果同一文件同时有
 多项异常，只按生效的 `issue_priority` 第一项分类；因此默认顺序下明确的 FAIL 分类优先于首帧警告，首帧警告
@@ -274,7 +253,7 @@ Comp准确度样本数, Comp MAE, Comp RMSE, Comp相关系数, Comp ±5准确度
 正常文件生成 `normal_files.csv`，异常文件统一生成一个 `abnormal_files.csv`。异常清单新增 `分类`
 列，常见值包括 `frame`、`range`、`acc_fail`、`acc_warning`、`timestamp`、`center`、
 `reference`、`frame_warning`、`ipd` 和 `total_fail`；扩展检查项使用检查项名称。两个清单都
-包含文件名、相对路径、目标路径、移动状态、原因和场景分类，不再生成 `other` 分类目录。
+包含文件名、相对路径、目标路径、复制状态、原因和场景分类，不再生成 `other` 分类目录。
 
 ```text
 abnormal_files.csv

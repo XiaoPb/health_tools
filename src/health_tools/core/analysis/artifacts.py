@@ -264,7 +264,9 @@ def _csvs_from_report(report: Path, available: Sequence[Path]) -> List[_ReportCs
     try:
         import pandas as pd
 
-        frame = pd.read_csv(report, encoding="utf-8-sig")
+        from health_tools.api.check_operation import read_check_report
+
+        frame = pd.DataFrame(read_check_report(report)[1])
     except Exception:
         return []
     columns = [

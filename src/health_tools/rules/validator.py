@@ -106,6 +106,7 @@ class RuleValidator:
             "reference",
             "scene_regex",
             "accuracy",
+            "metric",
             "issue_priority",
         }
         unknown = set(rule) - allowed
@@ -139,6 +140,8 @@ class RuleValidator:
         if "acc_axis" in rule and not isinstance(rule["acc_axis"], bool):
             errors.append("check 规则 'acc_axis' 必须是布尔值")
 
+        if "metric" in rule and rule["metric"] not in ("hr", "spo2"):
+            errors.append("metric 必须是 hr 或 spo2")
         issue_priority = rule.get("issue_priority")
         supported_issue_priority = {
             "frame_fail",

@@ -59,7 +59,9 @@ def diagnose(features: Dict[str, Any], rule: AnalysisRule) -> Dict[str, Any]:
     matched = None
     for cause in causes:
         if cause.get("origin") == "reference" and (
-            features.get("reference_available") is False or review
+            features.get("reference_available") is False
+            or features.get("polar_review_required")
+            or features.get("reference_quality") == "暂不评价"
         ):
             continue
         if cause.get("origin") == "algorithm" and not (

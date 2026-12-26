@@ -572,6 +572,10 @@ class CheckRule:
         )
 
     @property
+    def metric(self) -> Optional[str]:
+        return self.values.get("metric")
+
+    @property
     def checks(self) -> Tuple[str, ...]:
         configured = self.values.get(
             "checks",

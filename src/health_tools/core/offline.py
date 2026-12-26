@@ -638,6 +638,9 @@ class OfflineRunner:
         cmd_arg = cmd_cfg.get("cmd_arg", [])
         self.resolve_ppg_mapping(cmd_cfg)
         if isinstance(cmd_arg, list) and cmd_arg:
+            keys = [_normalize_cmd_arg(item) for item in cmd_arg]
+            if self.hba_fs is not None and "hba_fs" not in keys and self.hba_fs != 25:
+                raise ValueError(f"当前版本命令不支持 hba_fs={self.hba_fs}")
             args = [exe]
             values = self._build_template_values(input_dir, output_dir, cmd_cfg)
             for item in cmd_arg:
@@ -747,7 +750,10 @@ class OfflineRunner:
             shutil.rmtree(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
 
-        args = self._build_command_args(input_str, output_str)
+        try:
+            args = self._build_command_args(input_str, output_str)
+        except ValueError as exc:
+            return OfflineRunResult(success=False, error=str(exc))
         command = subprocess.list2cmdline(args)
         started_at = time.time()
         resolved_log_path = Path(log_path) if log_path is not None else None
@@ -762,6 +768,16 @@ class OfflineRunner:
                     f"输出目录: {output_str}\n"
                     f"命令: {command}\n"
                 )
+                if self.hba_fs is not None:
+                    template = self._get_cmd_config().get("cmd_arg", [])
+                    keys = [_normalize_cmd_arg(item) for item in template]
+                    index = (
+                        keys.index("hba_fs") + 1
+                        if "hba_fs" in keys
+                        else (None if keys else (6 if self.chip.startswith("gh3036") else 8))
+                    )
+                    if index is not None and args[index] == str(self.hba_fs):
+                        log_file.write(f"参数 hba_fs={self.hba_fs}\n")
                 log_file.flush()
             except OSError as exc:
                 _best_effort_offline_cleanup(log_file=log_file)

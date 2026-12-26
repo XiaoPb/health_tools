@@ -138,6 +138,13 @@ def write_workbook(records, output, thresholds=None):
             "MAE",
             "图路径",
             "警告",
+            "金标质量",
+            "复审状态",
+            "理论频率 Hz",
+            "检测频率 Hz",
+            "跑库频率 Hz",
+            "频率来源",
+            "备注",
         ],
         (
             [
@@ -152,6 +159,13 @@ def write_workbook(records, output, thresholds=None):
                 r.metrics.get("mae") if r.metrics.get("samples") else None,
                 r.figure,
                 "；".join(r.warnings),
+                "暂不评价" if r.analysis_type == "spo2" else r.features.get("reference_quality"),
+                r.features.get("review_status"),
+                r.features.get("expected_hz"),
+                r.features.get("detected_hz"),
+                r.features.get("run_hz") or "未执行",
+                r.features.get("rate_source"),
+                r.features.get("rate_note"),
             ]
             for r in records
         ),

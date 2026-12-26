@@ -28,7 +28,7 @@ ghealth_tool analyze -i <输入CSV或结果目录> -o <输出目录> [options]
 | `--report` | `markdown`、`pptx`、`xlsx` 或 `all`，默认 `all` |
 | `--offline-version` | 离线算法版本；未指定时使用芯片默认版本 |
 | `--no-offline` | 禁止自动离线 PSD 升级 |
-| `--check-report` | 复用已有详细 check CSV；可与输入数据目录分离 |
+| `--check-report` | 复用已有 check 总表 CSV、XLSX 或摘要 JSON，精简表仅补充异常明细；可与输入数据目录分离 |
 | `--offline-result` | 复用已有离线跑库结果目录，不再次跑库 |
 | `--figure-dir` | 复用已有 PNG 目录，可重复指定 |
 | `--fast-report` | 仅用已有 `--check-report` 和 `--figure-dir` 快速生成 PPT；不执行分析主流程 |

@@ -27,7 +27,8 @@
 - `parse --chip`：当前不能提供解析正则，也不会覆盖 `--rule` 内的目标芯片；不要单独使用。
 - `parse --dry-run`：只加载和打印规则，不读取日志或证明正则能匹配。
 - `classify --move`：移动源文件。默认使用 `--copy`。
-- `check --sort`：只读取已有 `.csv`/`.xlsx` 报告并移动源文件到正常/异常目录；`-i` 指定源 CSV 根目录，报告相对路径以它为准。该操作会移动源文件且不覆盖目标文件。
+- `check --sort`：只读取已有 `.csv`/`.xlsx` 报告并复制源文件到正常/异常目录；`-i` 指定源 CSV 根目录，报告相对路径以它为准。该操作会保留源文件且不覆盖目标文件。
+- 帮助包含 `--metric` 才传 hr 或 spo2。核对摘要执行数、质量和待复审数。血氧金标质量暂不评价，心率候选未经人工确认不得剔除。
 - `check -r/--rule`：加载 check 规则；规则可声明 chip、时间戳/金标/准确度列和检查策略，不能声明输入输出路径、sort、report、workers 或 verbose。
 - check 的准确度策略写在 check YAML 的 `accuracy` 块中；当前 CLI help 不提供 `--accuracy`、`--accuracy-min` 或 `--online-comp-gap` 选项，不要把它们写入命令。
 - `offline --version`、`--versions`、`--all-versions`：互斥。
@@ -57,7 +58,7 @@ ghealth_tool check -i data/ --sort --report reports/check_report.xlsx --sort-out
 ```
 
 分拣模式下 `-i/--input` 是源 CSV 根目录；省略时使用报告所在目录。报告中的相对路径始终以
-该源根目录为准；报告放在数据目录外时必须显式指定 `-i`。执行前确认允许移动源文件。
+该源根目录为准；报告放在数据目录外时必须显式指定 `-i`。执行前核对报告与输入摘要。
 
 ### analyze 快速复用
 
@@ -67,7 +68,7 @@ CSV 与跑库目录分离时直接生成报告；`--resume` 复用 `analysis_sta
 
 ### check XLSX 报告验证流程
 
-`check -o/--output` 后缀为 `.xlsx` 时只生成一个多工作表工作簿且不生成 CSV 报告。
+`check -o/--output` 后缀为 `.xlsx` 时生成多工作表工作簿和同名 _summary.json，不生成 CSV 报告。
 验证流程：
 
 - 用 openpyxl 检查工作表名称与顺序：`总表`、`分类说明`、按异常优先级排列的异常分类表

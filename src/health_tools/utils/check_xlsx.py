@@ -273,7 +273,11 @@ def _xlsx_rows(
             (
                 _xlsx_percent_value(row.get(column, ""))
                 if column in percent_columns
-                else row.get(column, "")
+                else (
+                    str(row[column])
+                    if isinstance(row.get(column), (list, tuple))
+                    else row.get(column, "")
+                )
             )
             for column in columns
         ]
