@@ -189,7 +189,13 @@ ghealth_tool offline -i data/ -c gh3220 --versions version_a,version_b
 使用 `ghealth_tool config --show` 查看当前生效配置。详细优先级和离线版本配置见
 [config 命令](docs/cmd_config.md)。
 
-## 新功能（v0.6.0）
+## 版本更新（v0.6.1）
+
+- [check](docs/cmd_check.md) 支持 `--metric hr|spo2`，分别记录执行、质量与复审状态。血氧金标质量暂不评价，心率金标候选待人工复审。
+- [analyze](docs/cmd_analyze.md) 和分拣可复用 CSV、XLSX 或 `<stem>_summary.json`。**`check --sort` 现在复制文件，保留源目录中的原件。**
+- [offline](docs/cmd_offline.md) 按频率分组并核对血氧 TEE 各版本的 `raw_fs`。完整迁移说明见 [更新日志](CHANGELOG.md)。
+
+### v0.6.0
 
 - [preflight](docs/cmd_preflight.md) 检查测试分段、参考数据、时间对齐与复现条件。
 - [offline](docs/cmd_offline.md) 默认只读预检，支持血氧 TEE 多版本跑库。每版按配置文件生成参数，历史界面覆盖需显式指定 `--tee-ui`。
