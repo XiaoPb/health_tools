@@ -1,5 +1,4 @@
 import threading
-import time
 from pathlib import Path
 
 import pytest
@@ -76,6 +75,7 @@ def test_plot_concurrent_tasks_use_independent_plotters_and_stable_order(
         (input_dir / name).write_text("x\n1\n", encoding="utf-8")
 
     lock = threading.Lock()
+    first_batch = threading.Barrier(8, timeout=10)
     active = 0
     peak = 0
     plotter_ids = []
@@ -92,7 +92,10 @@ def test_plot_concurrent_tasks_use_independent_plotters_and_stable_order(
                 plotter_ids.append(id(self))
                 active += 1
                 peak = max(peak, active)
-            time.sleep((10 - int(target.stem.removesuffix("_time"))) * 0.003)
+                first = len(plotter_ids) <= first_batch.parties
+            # 等首批任务全部进入绘图阶段，避免依赖 CI 线程调度速度。
+            if first:
+                first_batch.wait()
             with lock:
                 active -= 1
             if target.name == "04_time.png":
